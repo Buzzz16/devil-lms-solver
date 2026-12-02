@@ -268,7 +268,7 @@ async function sendTabMessage(message) {
         try {
             await chrome.scripting.executeScript({
                 target: { tabId: tab.id },
-                files: ['content.js']
+                files: ['matcher.js', 'content.js']
             });
             // Beri jeda kecil agar script selesai menginisialisasi listener
             await new Promise(r => setTimeout(r, 150));
@@ -278,6 +278,13 @@ async function sendTabMessage(message) {
             throw new Error("Koneksi ke halaman terputus karena ekstensi baru saja di-reload. Silakan REFRESH halaman kuis (tekan F5) lalu coba lagi.");
         }
     }
+}
+
+function isSupportedLmsUrl(url) {
+    if (!url) return false;
+    return url.includes('lms.telkomuniversity.ac.id')
+        || url.startsWith('http://localhost:8000/')
+        || url.startsWith('http://127.0.0.1:8000/');
 }
 
 async function checkCurrentTabStatus() {
@@ -293,17 +300,18 @@ async function checkCurrentTabStatus() {
         }
 
         let url = tab.url;
-        if (url.includes('lms.telkomuniversity.ac.id/mod/quiz/review.php')) {
+        let isLocalTest = url.startsWith('http://localhost:8000/') || url.startsWith('http://127.0.0.1:8000/');
+        if (isSupportedLmsUrl(url) && url.includes('/mod/quiz/') && url.includes('review.php')) {
             dot.className = "status-dot pink";
-            label.innerText = "Mode Review Kuis (review.php)";
+            label.innerText = isLocalTest ? "Mode Review (Localhost Test)" : "Mode Review Kuis (review.php)";
             highlightCard('cardReview');
-        } else if (url.includes('lms.telkomuniversity.ac.id/mod/quiz/attempt.php')) {
+        } else if (isSupportedLmsUrl(url) && url.includes('/mod/quiz/') && url.includes('attempt.php')) {
             dot.className = "status-dot green";
-            label.innerText = "Mode Pengerjaan (attempt.php)";
+            label.innerText = isLocalTest ? "Mode Attempt (Localhost Test)" : "Mode Pengerjaan (attempt.php)";
             highlightCard('cardAttempt');
-        } else if (url.includes('lms.telkomuniversity.ac.id')) {
+        } else if (isSupportedLmsUrl(url)) {
             dot.className = "status-dot yellow";
-            label.innerText = "LMS Telkom Terdeteksi";
+            label.innerText = isLocalTest ? "Localhost Test Terdeteksi" : "LMS Telkom Terdeteksi";
         } else {
             dot.className = "status-dot";
             label.innerText = "Bukan LMS Telkom";
@@ -339,7 +347,7 @@ async function triggerCancelOperation() {
     }
 
     await chrome.storage.local.set({ isAutoScraping: false, isAutoFilling: false });
-    await chrome.storage.local.remove(['savedAnswers', 'isAutoScraping', 'isAutoFilling', 'scrapedQuestions', 'scrapedQuestionsData', 'consumedEntryIndexes', 'injectAuditLog']);
+    await chrome.storage.local.remove(['savedAnswers', 'isAutoScraping', 'isAutoFilling', 'scrapedQuestions', 'scrapedQuestionsData', 'consumedEntryIndexes', 'injectAuditLog', 'injectSessionStats']);
     checkInjectAuditLog();
 
     let cancelBtn = document.getElementById('btnCancelOp');
@@ -1044,58 +1052,74 @@ function checkPendingScrapeResult() {
 
 
 // ========================================================
-// 7. BUTTON 2: AUTO-FILL INJECTOR (CARD 2)
+// 7. BUTTON 2: VERIFIKASI & INJECTOR (CARD 2 - TAHAP 2A)
 // ========================================================
+function updatePopupLiveParserBadge(rawText) {
+    const badge = document.getElementById('liveParserBadge');
+    if (!badge || typeof summarizeParsedInput !== 'function') return;
+    const info = summarizeParsedInput(rawText || "");
+    badge.innerText = info.label;
+    badge.className = 'live-parser-pill';
+    if (info.state === 'ok') badge.classList.add('ok');
+    else if (info.state === 'invalid') badge.classList.add('invalid');
+}
+
 document.getElementById('btnInject').addEventListener('click', async () => {
     let inputText = document.getElementById('answerInput').value;
     if (!inputText.trim()) {
-        showToast("Paste jawaban terlebih dahulu!");
+        showToast("Paste jawaban AI terlebih dahulu!");
         document.getElementById('answerInput').focus();
         return;
     }
 
+    if (typeof summarizeParsedInput === 'function') {
+        const parsedInfo = summarizeParsedInput(inputText);
+        if (parsedInfo.state === 'invalid') {
+            showToast("Format jawaban tidak terdeteksi!");
+            document.getElementById('answerInput').focus();
+            return;
+        }
+    }
+
     try {
+        await chrome.storage.local.set({ savedAnswers: inputText });
+
         let tab = await getActiveTab();
         if (!tab || !tab.url || !tab.url.includes('attempt.php')) {
-            showToast("Buka halaman attempt.php untuk Auto-Fill!");
+            showToast("Jawaban disimpan! Buka halaman attempt.php untuk verifikasi.");
             return;
         }
 
-        await chrome.storage.local.set({ savedAnswers: inputText, isAutoFilling: true });
-        await chrome.storage.local.remove(['consumedEntryIndexes', 'injectAuditLog']);
-        checkInjectAuditLog();
-        showToast("Memulai Auto-Fill ke LMS...");
-        document.getElementById('btnCancelOp').style.display = 'flex';
-        await sendTabMessage({ action: "inject" });
-
-        // Auto close popup sesuai instruksi user
-        closePopupDelayed(250);
+        showToast("Membuka Verifikasi Jawaban di halaman LMS...");
+        await sendTabMessage({ action: "OPEN_VERIFICATION_STEP", answersText: inputText });
+        closePopupDelayed(180);
     } catch (err) {
-        await chrome.storage.local.set({ isAutoFilling: false });
-        showToast(err?.message || "Gagal inject! Buka halaman attempt kuis LMS.");
+        showToast(err?.message || "Gagal membuka verifikasi! Coba refresh tab kuis (F5).");
     }
 });
 
-// Auto-simpan draft jawaban saat mengetik (tanpa mengaktifkan isAutoFilling)
+// Auto-simpan draft jawaban & update indikator live parser secara real-time
 let draftSaveTimer = null;
 document.getElementById('answerInput').addEventListener('input', (e) => {
     clearTimeout(draftSaveTimer);
     const val = e.target.value;
+    updatePopupLiveParserBadge(val);
     draftSaveTimer = setTimeout(() => {
         if (val.trim()) {
             chrome.storage.local.set({ savedAnswers: val });
         } else {
             chrome.storage.local.remove(['savedAnswers']);
         }
-    }, 350);
+    }, 300);
 });
 
-// Quick Action Chips: Paste Clipboard & Clear
+// Quick Action Chips: Paste Clipboard, Contoh Format & Bersihkan
 document.getElementById('btnPasteClipboard').addEventListener('click', async () => {
     try {
         let text = await navigator.clipboard.readText();
         if (text) {
             document.getElementById('answerInput').value = text;
+            updatePopupLiveParserBadge(text);
             chrome.storage.local.set({ savedAnswers: text });
             showToast("Berhasil ditempel dari Clipboard!");
         } else {
@@ -1106,8 +1130,15 @@ document.getElementById('btnPasteClipboard').addEventListener('click', async () 
     }
 });
 
+document.getElementById('btnToggleFormatGuide')?.addEventListener('click', () => {
+    const box = document.getElementById('popupCheatsheetBox');
+    if (!box) return;
+    box.style.display = (box.style.display === 'flex') ? 'none' : 'flex';
+});
+
 document.getElementById('btnClearInput').addEventListener('click', () => {
     document.getElementById('answerInput').value = "";
+    updatePopupLiveParserBadge("");
     chrome.storage.local.remove(['savedAnswers', 'isAutoFilling']);
     showToast("Input dibersihkan!");
 });
@@ -1543,6 +1574,7 @@ document.getElementById('btnSendToInjector').addEventListener('click', () => {
 
     let textarea = document.getElementById('answerInput');
     textarea.value = currentReviewData.quickAnswerKey;
+    updatePopupLiveParserBadge(currentReviewData.quickAnswerKey);
     chrome.storage.local.set({ savedAnswers: currentReviewData.quickAnswerKey });
     showToast("Kunci dimasukkan ke Auto-Fill!");
 
@@ -1733,8 +1765,8 @@ document.getElementById('btnQuickAction').addEventListener('click', async () => 
     await checkCurrentTabStatus();
     try {
         let tab = await getActiveTab();
-        if (!tab || !tab.url || !tab.url.includes('lms.telkomuniversity.ac.id/mod/quiz/')) {
-            showToast("Buka halaman kuis LMS Telkom terlebih dahulu!");
+        if (!tab || !tab.url || !isSupportedLmsUrl(tab.url) || !tab.url.includes('/mod/quiz/')) {
+            showToast("Buka halaman kuis LMS Telkom atau localhost:8000/mod/quiz/!");
             return;
         }
         let info = await sendTabMessage({ action: "get_page_info" });
@@ -1763,77 +1795,229 @@ document.getElementById('btnHistory').addEventListener('click', () => {
 
 
 // ========================================================
-// 10. AUDIT & REVIEW INJECT MODAL CONTROLLER
+// 10. STATISTIK & SUMMARY HASIL INJECT (SYNCED STEP 2C)
 // ========================================================
-function checkInjectAuditLog() {
-    chrome.storage.local.get(['injectAuditLog'], (data) => {
-        let auditLog = Array.isArray(data.injectAuditLog) ? data.injectAuditLog : [];
-        let alertBtn = document.getElementById('btnAuditAlert');
-        let countBadge = document.getElementById('auditAlertCount');
+function normalizeSummaryFromStorage(data) {
+    if (data.lastInjectSummary && typeof data.lastInjectSummary === 'object') {
+        return data.lastInjectSummary;
+    }
+    const auditLog = Array.isArray(data.injectAuditLog) ? data.injectAuditLog : [];
+    if (auditLog.length === 0) return null;
 
-        let issues = auditLog.filter(item => item.status === "NEEDS_REVIEW" || item.status === "FAILED");
-        if (issues.length > 0) {
-            if (alertBtn) alertBtn.style.display = 'flex';
-            if (countBadge) countBadge.innerText = issues.length;
+    const issues = auditLog.filter(it => it.status === "NEEDS_REVIEW" || it.status === "FAILED");
+    const validCount = auditLog.length - issues.length;
+    return {
+        totalScanned: auditLog.length,
+        totalFilled: validCount,
+        fillPercent: auditLog.length > 0 ? Math.round((validCount / auditLog.length) * 100) : 0,
+        counts: {
+            autoValid: validCount,
+            manualOverride: 0,
+            skippedFailed: issues.length,
+            alreadyFilled: 0
+        },
+        avgConfidence: validCount > 0 ? 100 : 0,
+        domVerifiedPassed: validCount,
+        domVerifiedTotal: validCount,
+        durationText: "-",
+        typeBreakdown: {},
+        skippedItems: issues.map(it => ({
+            label: `No. ${it.qNum}`,
+            questionNo: String(it.qNum).replace(/\s*\(.*$/, ''),
+            reason: it.reason || ''
+        }))
+    };
+}
+
+function checkInjectAuditLog() {
+    chrome.storage.local.get(['lastInjectSummary', 'injectAuditLog'], (data) => {
+        const summary = normalizeSummaryFromStorage(data);
+        const statsBtn = document.getElementById('btnInjectStats');
+        const countBadge = document.getElementById('injectStatsCount');
+        if (!statsBtn) return;
+
+        if (!summary) {
+            statsBtn.style.display = 'none';
+            return;
+        }
+
+        const skippedCount = Array.isArray(summary.skippedItems)
+            ? summary.skippedItems.length
+            : (summary.counts?.skippedFailed || 0);
+
+        statsBtn.style.display = 'flex';
+        if (skippedCount > 0) {
+            statsBtn.style.background = '#FFDE59';
+            statsBtn.title = `Statistik Hasil Inject (${skippedCount} Soal Terlewat)`;
+            if (countBadge) {
+                countBadge.style.display = 'flex';
+                countBadge.innerText = skippedCount;
+            }
         } else {
-            if (alertBtn) alertBtn.style.display = 'none';
+            statsBtn.style.background = '#4ADE80';
+            statsBtn.title = `Statistik Hasil Inject (${summary.totalFilled || 0}/${summary.totalScanned || 0} Terisi)`;
+            if (countBadge) {
+                countBadge.style.display = 'none';
+            }
         }
     });
 }
 
-function openAuditModal() {
-    chrome.storage.local.get(['injectAuditLog'], (data) => {
-        let auditLog = Array.isArray(data.injectAuditLog) ? data.injectAuditLog : [];
-        let issues = auditLog.filter(item => item.status === "NEEDS_REVIEW" || item.status === "FAILED");
-        let modalBody = document.getElementById('modalAuditBody');
+async function openAuditModal() {
+    const tab = await getActiveTab().catch(() => null);
+    const isAttemptTab = Boolean(tab && tab.url && tab.url.includes('attempt.php'));
 
-        if (issues.length === 0) {
+    chrome.storage.local.get(['lastInjectSummary', 'injectAuditLog'], (data) => {
+        const summary = normalizeSummaryFromStorage(data);
+        const modalBody = document.getElementById('modalAuditBody');
+        const btnOpenInLms = document.getElementById('btnOpenStatsInLms');
+        const btnCopySkipped = document.getElementById('btnCopyAuditNumbers');
+
+        if (btnOpenInLms) {
+            btnOpenInLms.style.display = (isAttemptTab && summary) ? 'inline-flex' : 'none';
+        }
+
+        if (!summary) {
             modalBody.innerHTML = `
-                <div style="text-align: center; padding: 25px 10px;">
-                    <div style="font-weight: 900; font-size: 13px; color: #16A34A; margin-bottom: 4px;">SEMUA TERISI DENGAN VALID (100%)</div>
-                    <div style="font-size: 11px; color: #6B7280;">Tidak ada nomor soal yang meragukan atau gagal diisi.</div>
+                <div style="text-align: center; padding: 22px 10px;">
+                    <div style="font-weight: 900; font-size: 12px; color: #374151; margin-bottom: 4px;">BELUM ADA DATA SESI INJECT</div>
+                    <div style="font-size: 10.5px; color: #6B7280;">Jalankan Verifikasi &amp; Inject Jawaban terlebih dahulu untuk melihat statistik.</div>
                 </div>
             `;
-        } else {
-            let html = '';
-            issues.forEach(item => {
-                let isReview = item.status === "NEEDS_REVIEW";
-                let statusClass = isReview ? "review" : "failed";
-                let statusText = isReview ? `CEK ULANG (${item.score}%)` : "GAGAL / KOSONG";
-
-                const safeQNum = escapeHtml(String(item.qNum ?? '-'));
-                const safeTarget = escapeHtml(String(item.targetInput || '-'));
-                const safeLetter = escapeHtml(String(item.selectedLetter || '-'));
-                const safeSelected = escapeHtml(String(item.selectedText || '-'));
-                const safeReason = escapeHtml(String(item.reason || ''));
-
-                html += `
-                    <div class="audit-item-card">
-                        <div class="audit-item-header">
-                            <span class="audit-qnum-tag">Soal No. ${safeQNum}</span>
-                            <span class="audit-status-tag ${statusClass}">${statusText}</span>
-                        </div>
-                        <div class="audit-detail-row">
-                            <span class="audit-label">Input Target:</span> "${safeTarget}"
-                        </div>
-                        <div class="audit-detail-row">
-                            <span class="audit-label">Opsi Terpilih:</span> ${safeLetter !== '-' ? `<b>[${safeLetter}]</b> ` : ''}${safeSelected}
-                        </div>
-                        <div class="audit-detail-row" style="color: #6B7280; font-size: 10px; margin-top: 4px;">
-                            ${safeReason}
-                        </div>
-                    </div>
-                `;
-            });
-            modalBody.innerHTML = html;
+            if (btnCopySkipped) btnCopySkipped.disabled = true;
+            document.getElementById('modalAuditReview').classList.add('open');
+            return;
         }
+
+        const totalScanned = summary.totalScanned || 0;
+        const totalFilled = summary.totalFilled || 0;
+        const fillPercent = summary.fillPercent || 0;
+        const counts = summary.counts || { autoValid: 0, manualOverride: 0, skippedFailed: 0, alreadyFilled: 0 };
+        const skippedItems = Array.isArray(summary.skippedItems) ? summary.skippedItems : [];
+        const tb = summary.typeBreakdown || {};
+
+        if (btnCopySkipped) {
+            btnCopySkipped.disabled = skippedItems.length === 0;
+        }
+
+        const breakdownParts = [];
+        if (tb.single?.total) breakdownParts.push(`Pilgan ${tb.single.filled}/${tb.single.total}`);
+        if (tb.true_false?.total) breakdownParts.push(`B/S ${tb.true_false.filled}/${tb.true_false.total}`);
+        if (tb.multi?.total) breakdownParts.push(`Multi ${tb.multi.filled}/${tb.multi.total}`);
+        if (tb.matching?.total) {
+            breakdownParts.push(`Matching ${tb.matching.filled}/${tb.matching.total} (${tb.matching.subFilled || 0}/${tb.matching.subTotal || 0} sub)`);
+        }
+        if (tb.essay?.total) breakdownParts.push(`Isian ${tb.essay.filled}/${tb.essay.total}`);
+        const breakdownStr = breakdownParts.length > 0 ? breakdownParts.join(' • ') : '-';
+
+        const domVerifText = summary.domVerifiedTotal > 0
+            ? `${summary.domVerifiedPassed}/${summary.domVerifiedTotal} tersimpan`
+            : '0/0 mutasi';
+
+        const skippedHtml = skippedItems.length > 0 ? `
+            <div style="background:#FFF5F6; border:1.8px solid #000; border-radius:8px; padding:8px; box-shadow:2px 2px 0px #000;">
+                <div style="display:flex; align-items:center; gap:6px; font-size:10px; font-weight:800; color:#881337;">
+                    <svg class="neo-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                    <span>${skippedItems.length} item Di-skip / Gagal${isAttemptTab ? ' (klik untuk loncat)' : ''}:</span>
+                </div>
+                <div class="pop-skip-chips">
+                    ${skippedItems.map(sk => `
+                        <button type="button" class="pop-skip-chip" data-pop-jump="${escapeHtml(sk.questionNo)}" title="${escapeHtml(sk.reason || '')}">
+                            ${escapeHtml(sk.label)}
+                        </button>
+                    `).join('')}
+                </div>
+            </div>
+        ` : `
+            <div style="background:#BBF7D0; border:1.8px solid #000; border-radius:8px; padding:8px; box-shadow:2px 2px 0px #000; display:flex; align-items:center; gap:7px; font-size:10.5px; font-weight:800; color:#065F46;">
+                <svg class="neo-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                <span>Semua soal terisi &amp; siap di-submit di halaman LMS!</span>
+            </div>
+        `;
+
+        modalBody.innerHTML = `
+            <div class="pop-kpi-box">
+                <div class="pop-kpi-head">
+                    <span class="pop-kpi-ratio">${totalFilled} / ${totalScanned} Soal Terisi</span>
+                    <span class="pop-kpi-pct">${fillPercent}%</span>
+                </div>
+                <div class="pop-kpi-track">
+                    <div class="pop-kpi-fill" style="width:${Math.min(100, Math.max(0, fillPercent))}%;"></div>
+                </div>
+            </div>
+
+            <div class="pop-stat4-grid">
+                <div class="pop-stat4-card valid">
+                    <span class="pop-stat4-lbl">Auto-Valid</span>
+                    <span class="pop-stat4-val">${counts.autoValid || 0}</span>
+                </div>
+                <div class="pop-stat4-card manual">
+                    <span class="pop-stat4-lbl">Koreksi Manual</span>
+                    <span class="pop-stat4-val">${counts.manualOverride || 0}</span>
+                </div>
+                <div class="pop-stat4-card skipped">
+                    <span class="pop-stat4-lbl">Di-skip / Gagal</span>
+                    <span class="pop-stat4-val">${counts.skippedFailed || 0}</span>
+                </div>
+                <div class="pop-stat4-card already">
+                    <span class="pop-stat4-lbl">Sudah Terisi</span>
+                    <span class="pop-stat4-val">${counts.alreadyFilled || 0}</span>
+                </div>
+            </div>
+
+            <div class="pop-tech-card">
+                <div class="pop-tech-row">
+                    <span>Rata-rata Confidence</span>
+                    <span class="pop-tech-val">${summary.avgConfidence || 0}%</span>
+                </div>
+                <div class="pop-tech-row">
+                    <span>DOM Terverifikasi</span>
+                    <span class="pop-tech-val">${escapeHtml(domVerifText)}</span>
+                </div>
+                <div class="pop-tech-row">
+                    <span>Tipe Soal</span>
+                    <span class="pop-tech-val">${escapeHtml(breakdownStr)}</span>
+                </div>
+                <div class="pop-tech-row">
+                    <span>Durasi Sesi</span>
+                    <span class="pop-tech-val">${escapeHtml(summary.durationText || '-')}</span>
+                </div>
+            </div>
+
+            ${skippedHtml}
+        `;
+
+        modalBody.querySelectorAll('[data-pop-jump]').forEach(chip => {
+            chip.onclick = async () => {
+                const qNo = chip.getAttribute('data-pop-jump');
+                if (!isAttemptTab) {
+                    showToast(`Buka tab attempt.php untuk loncat ke Soal ${qNo}.`);
+                    return;
+                }
+                try {
+                    await sendTabMessage({ action: "JUMP_TO_QUESTION", questionNo: qNo });
+                    closePopupDelayed(150);
+                } catch (e) {
+                    showToast("Gagal terhubung ke tab LMS (coba F5).");
+                }
+            };
+        });
 
         document.getElementById('modalAuditReview').classList.add('open');
     });
 }
 
-document.getElementById('btnAuditAlert')?.addEventListener('click', () => {
+document.getElementById('btnInjectStats')?.addEventListener('click', () => {
     openAuditModal();
+});
+
+document.getElementById('btnOpenStatsInLms')?.addEventListener('click', async () => {
+    try {
+        await sendTabMessage({ action: "OPEN_INJECT_STATS_MODAL" });
+        closePopupDelayed(150);
+    } catch (err) {
+        showToast("Buka halaman attempt.php terlebih dahulu!");
+    }
 });
 
 document.getElementById('btnCloseAuditModal')?.addEventListener('click', () => {
@@ -1841,31 +2025,44 @@ document.getElementById('btnCloseAuditModal')?.addEventListener('click', () => {
 });
 
 document.getElementById('btnCopyAuditNumbers')?.addEventListener('click', () => {
-    chrome.storage.local.get(['injectAuditLog'], (data) => {
-        let auditLog = Array.isArray(data.injectAuditLog) ? data.injectAuditLog : [];
-        let issues = auditLog.filter(item => item.status === "NEEDS_REVIEW" || item.status === "FAILED");
-        if (issues.length > 0) {
-            let numbersList = issues.map(it => it.qNum).join(', ');
-            navigator.clipboard.writeText(numbersList).then(() => {
-                showToast(`Nomor disalin: ${numbersList}`);
-            });
+    chrome.storage.local.get(['lastInjectSummary', 'injectAuditLog'], async (data) => {
+        const summary = normalizeSummaryFromStorage(data);
+        const skippedItems = summary && Array.isArray(summary.skippedItems) ? summary.skippedItems : [];
+        if (skippedItems.length > 0) {
+            const numbersList = skippedItems.map(it => it.label).join(', ');
+            const ok = await copyTextReliable(numbersList);
+            if (ok) showToast(`Nomor terlewat disalin: ${numbersList}`);
         } else {
-            showToast("Tidak ada nomor soal yang bermasalah.");
+            showToast("Tidak ada nomor soal yang terlewat.");
         }
     });
 });
 
 document.getElementById('btnClearAuditLog')?.addEventListener('click', async () => {
-    await chrome.storage.local.remove('injectAuditLog');
+    await chrome.storage.local.remove([
+        'savedAnswers',
+        'consumedEntryIndexes',
+        'injectAuditLog',
+        'lastInjectSummary',
+        'injectSessionStats',
+        'verificationDecisions',
+        'isAutoFilling'
+    ]);
+    try {
+        await sendTabMessage({ action: "RESET_INJECT_SESSION" });
+    } catch (e) {}
+    const answerEl = document.getElementById('answerInput');
+    if (answerEl) answerEl.value = '';
+    updatePopupLiveParserBadge('');
     checkInjectAuditLog();
     document.getElementById('modalAuditReview').classList.remove('open');
-    showToast("Log review dibersihkan!");
+    showToast("Sesi inject berhasil direset!");
 });
 
 if (chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== 'local') return;
-        if (changes.injectAuditLog) {
+        if (changes.injectAuditLog || changes.lastInjectSummary || changes.injectSessionStats) {
             checkInjectAuditLog();
         }
         if (changes.scrapeResult || changes.scrapeStructuredData) {
@@ -1909,6 +2106,9 @@ window.addEventListener('DOMContentLoaded', () => {
     chrome.storage.local.get(['savedAnswers', 'lastReviewResult', 'isAutoScraping', 'isAutoFilling'], (data) => {
         if (data.savedAnswers) {
             document.getElementById('answerInput').value = data.savedAnswers;
+            updatePopupLiveParserBadge(data.savedAnswers);
+        } else {
+            updatePopupLiveParserBadge("");
         }
         if (data.lastReviewResult) {
             currentReviewData = data.lastReviewResult;

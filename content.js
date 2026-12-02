@@ -23,15 +23,32 @@ function clearAllOperationTimers() {
     window.__activeOperationTimers = [];
 }
 
-// Helper: Deteksi tombol Next page (kompatibel Moodle EN & ID, hindari Finish/Selesai)
+// Helper: Deteksi tombol Next page bawah form kuis (kompatibel Moodle EN & ID, hindari Finish/Selesai & sidebar)
 function findNextPageButton() {
-    let candidates = Array.from(document.querySelectorAll('input[name="next"], button[name="next"], .mod_quiz-next-nav'));
-    for (let btn of candidates) {
-        let label = ((btn.value || '') + ' ' + (btn.innerText || '')).trim().toLowerCase();
-        if (label.includes('finish') || label.includes('selesai') || label.includes('kirim') || label.includes('submit')) {
+    const scope = document.querySelector('form#responseform') || document;
+    const candidates = Array.from(scope.querySelectorAll('input[name="next"], button[name="next"], .mod_quiz-next-nav'));
+    for (const btn of candidates) {
+        if (btn.closest('#mod_quiz_navblock, .qn_buttons, [data-region="blocks-column"]')) continue;
+        const label = ((btn.value || '') + ' ' + (btn.innerText || '')).trim().toLowerCase();
+        if (label.includes('finish') || label.includes('selesai') || label.includes('kirim') || label.includes('submit') || label.includes('review')) {
             continue;
         }
         return btn;
+    }
+    return null;
+}
+
+// Helper: Deteksi tombol Finish attempt / Selesai HANYA pada navigasi bawah form kuis (bukan sidebar .qnbutton)
+function findFinishAttemptButton() {
+    const scope = document.querySelector('form#responseform') || document;
+    const candidates = Array.from(scope.querySelectorAll('input[name="next"], button[name="next"], .mod_quiz-next-nav'));
+    for (const btn of candidates) {
+        if (btn.closest('#mod_quiz_navblock, .qn_buttons, [data-region="blocks-column"]')) continue;
+        const label = ((btn.value || '') + ' ' + (btn.innerText || '')).trim().toLowerCase();
+        if (label.includes('review')) continue;
+        if (label.includes('finish') || label.includes('selesai') || label.includes('kirim') || label.includes('submit')) {
+            return btn;
+        }
     }
     return null;
 }
@@ -41,22 +58,31 @@ function abortCurrentOperation() {
     // 1. Hentikan semua timer aktif (soal & next page)
     clearAllOperationTimers();
 
-    // 2. Bersihkan flags di storage agar tidak lanjut setelah reload/pindah halaman
-    chrome.storage.local.set({ isAutoScraping: false, isAutoFilling: false });
-    chrome.storage.local.remove(['savedAnswers', 'isAutoScraping', 'isAutoFilling', 'scrapedQuestions', 'scrapedQuestionsData', 'consumedEntryIndexes', 'injectAuditLog']);
+    // 2. Bersihkan highlight pratinjau sementara & warna navigasi jika ada
+    if (typeof clearVerificationPreviewHighlights === 'function') {
+        clearVerificationPreviewHighlights();
+    }
+    if (typeof clearQuizNavColors === 'function') {
+        clearQuizNavColors();
+    }
 
-    // 3. Bersihkan efek visual pada tombol Next jika sedang countdown
+    // 3. Bersihkan flags di storage agar tidak lanjut setelah reload/pindah halaman
+    chrome.storage.local.set({ isAutoScraping: false, isAutoFilling: false });
+    chrome.storage.local.remove(['savedAnswers', 'isAutoScraping', 'isAutoFilling', 'scrapedQuestions', 'scrapedQuestionsData', 'consumedEntryIndexes', 'injectAuditLog', 'injectSessionStats', 'verificationDecisions']);
+
+    // 4. Bersihkan efek visual pada tombol Next jika sedang countdown
     if (window.__currentActiveNextBtn) {
         window.__currentActiveNextBtn.classList.remove('lms-solver-btn-next-active', 'lms-solver-btn-pressed');
         window.__currentActiveNextBtn = null;
     }
-    document.querySelectorAll('.lms-solver-btn-next-active, .lms-solver-btn-pressed').forEach(btn => {
-        btn.classList.remove('lms-solver-btn-next-active', 'lms-solver-btn-pressed');
+    document.querySelectorAll('.lms-solver-btn-next-active, .lms-solver-btn-pressed, .lms-solver-finish-highlight').forEach(btn => {
+        btn.classList.remove('lms-solver-btn-next-active', 'lms-solver-btn-pressed', 'lms-solver-finish-highlight');
     });
     document.querySelectorAll('.lms-solver-next-countdown').forEach(el => el.remove());
 
-    // 4. Update HUD di halaman LMS bahwa proses dibatalkan
+    // 5. Update HUD di halaman LMS bahwa proses dibatalkan
     showLmsHud("OPERASI DIBATALKAN", "Proses telah dihentikan oleh pengguna.", 0, "BATAL");
+    setLmsHudExtraActions(null);
     removeLmsHud(3500);
 
     return { success: true, message: "Operasi berhasil dibatalkan" };
@@ -361,6 +387,11 @@ function ensureInjectedStyles() {
         #lms-solver-modal-overlay .lms-neo-textarea,
         #lms-solver-modal-overlay .lms-preview-content,
         #lms-solver-modal-overlay .lms-report-pre,
+        #lms-solver-modal-overlay .lms-verif-score,
+        #lms-solver-modal-overlay .lms-kpi-ratio,
+        #lms-solver-modal-overlay .lms-stat-num,
+        #lms-solver-modal-overlay .lms-tech-val,
+        #lms-solver-modal-overlay .lms-skip-chip,
         #lms-solver-modal-overlay code {
             font-family: 'JetBrains Mono', Consolas, Monaco, monospace !important;
         }
@@ -1167,6 +1198,615 @@ function ensureInjectedStyles() {
             pointer-events: none !important;
             animation: lmsSolverFadeIn 0.2s ease-out forwards !important;
         }
+
+        /* --- DRY-RUN TEMPORARY PREVIEW HIGHLIGHTS ON LMS DOM --- */
+        .lms-solver-preview-valid {
+            outline: 2.5px dashed #16A34A !important;
+            outline-offset: 2px !important;
+            background-color: rgba(74, 222, 128, 0.14) !important;
+            border-radius: 8px !important;
+        }
+        .lms-solver-preview-review {
+            outline: 2.5px dashed #D97706 !important;
+            outline-offset: 2px !important;
+            background-color: rgba(255, 222, 89, 0.22) !important;
+            border-radius: 8px !important;
+        }
+        .lms-solver-preview-focus {
+            outline: 3px solid #818CF8 !important;
+            outline-offset: 3px !important;
+            box-shadow: 0 0 0 4px rgba(129, 140, 248, 0.35), 5px 5px 0px #000000 !important;
+            transition: all 0.25s ease !important;
+        }
+        .lms-solver-finish-highlight {
+            outline: 3px solid #000000 !important;
+            outline-offset: 2px !important;
+            box-shadow: 0 0 0 5px #4ADE80, 5px 5px 0px #000000 !important;
+            animation: lmsSolverPulse 1.1s infinite ease-in-out !important;
+        }
+
+        /* --- HUD EXTRA ACTION ROW (PAUSE ON SKIPPED QUESTIONS) --- */
+        .hud-extra-actions {
+            display: flex !important;
+            gap: 6px !important;
+            margin-top: 8px !important;
+        }
+        .hud-action-btn {
+            flex: 1 !important;
+            padding: 5px 8px !important;
+            border: 1.8px solid #000000 !important;
+            border-radius: 6px !important;
+            font-size: 10.5px !important;
+            font-weight: 900 !important;
+            cursor: pointer !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            gap: 4px !important;
+            box-shadow: 2px 2px 0px #000000 !important;
+            color: #000000 !important;
+            background: #FFFFFF !important;
+            transition: all 0.1s ease !important;
+        }
+        .hud-action-btn.yellow { background: #FFDE59 !important; }
+        .hud-action-btn.green { background: #4ADE80 !important; }
+        .hud-action-btn:hover {
+            transform: translate(-1px, -1px) !important;
+            box-shadow: 3px 3px 0px #000000 !important;
+        }
+
+        /* --- STEP 2B: VERIFICATION COMPACT GRID (2-5 KOLOM) & CLICK-TO-EDIT DRAWER --- */
+        .lms-neo-modal.wide-modal {
+            max-width: 500px !important;
+        }
+        .lms-neo-modal.cols-2 {
+            max-width: min(94vw, 540px) !important;
+        }
+        .lms-neo-modal.cols-3 {
+            max-width: min(94vw, 700px) !important;
+        }
+        .lms-neo-modal.cols-4 {
+            max-width: min(94vw, 840px) !important;
+        }
+        .lms-neo-modal.cols-5 {
+            max-width: min(95vw, 980px) !important;
+        }
+        .lms-badge-pill.purple { background: #C7D2FE !important; color: #000000 !important; }
+        .lms-badge-pill.gray { background: #E5E7EB !important; color: #111827 !important; }
+
+        .lms-verif-grid {
+            display: grid !important;
+            gap: 7px !important;
+            max-height: 44vh !important;
+            overflow-y: auto !important;
+            padding: 2px 3px 4px 1px !important;
+        }
+        .lms-verif-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+        .lms-verif-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+        .lms-verif-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+        .lms-verif-grid.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)) !important; }
+        .lms-verif-grid::-webkit-scrollbar { width: 6px !important; }
+        .lms-verif-grid::-webkit-scrollbar-track { background: #FAF7F2 !important; border-left: 1.5px solid #000000 !important; }
+        .lms-verif-grid::-webkit-scrollbar-thumb { background: #FFDE59 !important; border: 1.5px solid #000000 !important; border-radius: 4px !important; }
+
+        .lms-verif-card-mini {
+            border: 2px solid #000000 !important;
+            border-radius: 8px !important;
+            padding: 7px 8px !important;
+            box-shadow: 2.5px 2.5px 0px #000000 !important;
+            display: flex !important;
+            align-items: flex-start !important;
+            gap: 6px !important;
+            cursor: pointer !important;
+            transition: transform 0.1s ease, box-shadow 0.1s ease !important;
+            min-width: 0 !important;
+            background: #FFFFFF !important;
+            color: #000000 !important;
+        }
+        .lms-verif-card-mini:hover {
+            transform: translate(-1px, -1px) !important;
+            box-shadow: 3.5px 3.5px 0px #000000 !important;
+        }
+        .lms-verif-card-mini.status-valid {
+            background: #BBF7D0 !important;
+        }
+        .lms-verif-card-mini.status-manual {
+            background: #C7D2FE !important;
+        }
+        .lms-verif-card-mini.status-review {
+            background: #FFDE59 !important;
+        }
+        .lms-verif-card-mini.status-failed {
+            background: #FECDD3 !important;
+        }
+        .lms-verif-card-mini.is-selected {
+            outline: 2.5px solid #000000 !important;
+            outline-offset: 1px !important;
+            box-shadow: 4px 4px 0px #000000 !important;
+        }
+        .lms-verif-mini-body {
+            flex: 1 !important;
+            min-width: 0 !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 2px !important;
+        }
+        .lms-verif-mini-top {
+            display: flex !important;
+            align-items: baseline !important;
+            gap: 4px !important;
+            font-size: 11px !important;
+            font-weight: 900 !important;
+            color: #000000 !important;
+            line-height: 1.25 !important;
+        }
+        .lms-verif-mini-num {
+            font-family: 'JetBrains Mono', Consolas, monospace !important;
+            font-weight: 900 !important;
+            flex-shrink: 0 !important;
+        }
+        .lms-verif-mini-letter {
+            font-family: 'JetBrains Mono', Consolas, monospace !important;
+            background: #FFFFFF !important;
+            border: 1.5px solid #000000 !important;
+            border-radius: 4px !important;
+            padding: 0 4px !important;
+            font-size: 10px !important;
+            font-weight: 900 !important;
+            flex-shrink: 0 !important;
+        }
+        .lms-verif-mini-snippet {
+            font-size: 10.5px !important;
+            font-weight: 700 !important;
+            color: #111827 !important;
+            line-height: 1.3 !important;
+            display: -webkit-box !important;
+            -webkit-line-clamp: 2 !important;
+            -webkit-box-orient: vertical !important;
+            overflow: hidden !important;
+            word-break: break-word !important;
+        }
+
+        /* Click-to-Edit Inline Drawer below Grid */
+        .lms-verif-editor-drawer {
+            margin-top: 9px !important;
+            background: #FFFDF9 !important;
+            border: 2px solid #000000 !important;
+            border-radius: 9px !important;
+            padding: 9px 10px !important;
+            box-shadow: 3px 3px 0px #000000 !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 7px !important;
+        }
+        .lms-verif-editor-head {
+            display: flex !important;
+            justify-content: space-between !important;
+            align-items: center !important;
+            gap: 8px !important;
+            padding-bottom: 5px !important;
+            border-bottom: 1.5px dashed #000000 !important;
+        }
+        .lms-verif-editor-title {
+            font-size: 11.5px !important;
+            font-weight: 900 !important;
+            color: #000000 !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 6px !important;
+        }
+
+        /* --- SIDEBAR MOODLE QUIZ NAVIGATION (.qnbutton) COLORING --- */
+        #mod_quiz_navblock .qn_buttons a.qnbutton.lms-qn-valid,
+        .qn_buttons a.qnbutton.lms-qn-valid {
+            background: #4ADE80 !important;
+            background-color: #4ADE80 !important;
+            color: #000000 !important;
+            border: 2px solid #000000 !important;
+            font-weight: 900 !important;
+            box-shadow: 2px 2px 0px #000000 !important;
+        }
+        #mod_quiz_navblock .qn_buttons a.qnbutton.lms-qn-review,
+        .qn_buttons a.qnbutton.lms-qn-review {
+            background: #FFDE59 !important;
+            background-color: #FFDE59 !important;
+            color: #000000 !important;
+            border: 2px solid #000000 !important;
+            font-weight: 900 !important;
+            box-shadow: 2px 2px 0px #000000 !important;
+        }
+        #mod_quiz_navblock .qn_buttons a.qnbutton.lms-qn-failed,
+        .qn_buttons a.qnbutton.lms-qn-failed {
+            background: #FF4757 !important;
+            background-color: #FF4757 !important;
+            color: #FFFFFF !important;
+            border: 2px solid #000000 !important;
+            font-weight: 900 !important;
+            box-shadow: 2px 2px 0px #000000 !important;
+        }
+        #mod_quiz_navblock .qn_buttons a.qnbutton.lms-qn-valid .trafficlight,
+        #mod_quiz_navblock .qn_buttons a.qnbutton.lms-qn-review .trafficlight,
+        #mod_quiz_navblock .qn_buttons a.qnbutton.lms-qn-failed .trafficlight,
+        .qn_buttons a.qnbutton.lms-qn-valid .trafficlight,
+        .qn_buttons a.qnbutton.lms-qn-review .trafficlight,
+        .qn_buttons a.qnbutton.lms-qn-failed .trafficlight {
+            background: transparent !important;
+            background-color: transparent !important;
+            border: none !important;
+        }
+
+        .lms-verif-topbar {
+            display: flex !important;
+            justify-content: space-between !important;
+            align-items: center !important;
+            gap: 8px !important;
+            margin-bottom: 8px !important;
+        }
+        .lms-btn-back-edit {
+            padding: 5px 9px !important;
+            background: #FFFFFF !important;
+            border: 2px solid #000000 !important;
+            border-radius: 7px !important;
+            font-size: 10.5px !important;
+            font-weight: 800 !important;
+            color: #000000 !important;
+            box-shadow: 2px 2px 0px #000000 !important;
+            cursor: pointer !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 5px !important;
+            transition: all 0.1s ease !important;
+        }
+        .lms-btn-back-edit:hover {
+            background: #FFF0A8 !important;
+            transform: translate(-1px, -1px) !important;
+            box-shadow: 3px 3px 0px #000000 !important;
+        }
+
+        .lms-filter-tabs {
+            display: grid !important;
+            grid-template-columns: repeat(4, 1fr) !important;
+            gap: 5px !important;
+            margin-bottom: 9px !important;
+        }
+        .lms-filter-tab {
+            padding: 5px 4px !important;
+            border: 1.8px solid #000000 !important;
+            border-radius: 7px !important;
+            background: #FAF7F2 !important;
+            color: #111827 !important;
+            font-size: 9.5px !important;
+            font-weight: 800 !important;
+            cursor: pointer !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            gap: 3px !important;
+            box-shadow: 1.5px 1.5px 0px #000000 !important;
+            white-space: nowrap !important;
+        }
+        .lms-filter-tab.active-all { background: #111827 !important; color: #FFFFFF !important; }
+        .lms-filter-tab.active-valid { background: #4ADE80 !important; color: #000000 !important; }
+        .lms-filter-tab.active-review { background: #FFDE59 !important; color: #000000 !important; }
+        .lms-filter-tab.active-failed { background: #FF6B8B !important; color: #000000 !important; }
+
+        .lms-verif-list {
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 8px !important;
+            max-height: 41vh !important;
+            overflow-y: auto !important;
+            padding-right: 3px !important;
+        }
+        .lms-verif-list::-webkit-scrollbar { width: 6px !important; }
+        .lms-verif-list::-webkit-scrollbar-track { background: #FAF7F2 !important; border-left: 1.5px solid #000000 !important; }
+        .lms-verif-list::-webkit-scrollbar-thumb { background: #FFDE59 !important; border: 1.5px solid #000000 !important; border-radius: 4px !important; }
+
+        .lms-verif-card {
+            background: #FFFFFF !important;
+            border: 2px solid #000000 !important;
+            border-left-width: 6px !important;
+            border-radius: 9px !important;
+            padding: 8px 9px !important;
+            box-shadow: 2.5px 2.5px 0px #000000 !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 6px !important;
+        }
+        .lms-verif-card.status-valid { border-left-color: #22C55E !important; }
+        .lms-verif-card.status-manual { border-left-color: #818CF8 !important; background: #F8FAFF !important; }
+        .lms-verif-card.status-review { border-left-color: #F59E0B !important; background: #FFFDF4 !important; }
+        .lms-verif-card.status-failed { border-left-color: #EF4444 !important; background: #FFF5F6 !important; }
+
+        .lms-verif-head {
+            display: flex !important;
+            justify-content: space-between !important;
+            align-items: center !important;
+            gap: 6px !important;
+        }
+        .lms-verif-head-left {
+            display: flex !important;
+            align-items: center !important;
+            gap: 6px !important;
+            flex-wrap: wrap !important;
+        }
+        .lms-verif-checkbox {
+            width: 16px !important;
+            height: 16px !important;
+            accent-color: #000000 !important;
+            cursor: pointer !important;
+            margin: 0 !important;
+            flex-shrink: 0 !important;
+        }
+        .lms-verif-qbtn {
+            background: #FAF7F2 !important;
+            border: 1.5px solid #000000 !important;
+            border-radius: 5px !important;
+            padding: 2px 7px !important;
+            font-size: 10.5px !important;
+            font-weight: 900 !important;
+            color: #000000 !important;
+            cursor: pointer !important;
+            box-shadow: 1.5px 1.5px 0px #000000 !important;
+        }
+        .lms-verif-qbtn:hover {
+            background: #FFDE59 !important;
+        }
+        .lms-verif-type-tag {
+            font-size: 9px !important;
+            font-weight: 800 !important;
+            color: #4B5563 !important;
+            text-transform: uppercase !important;
+        }
+        .lms-verif-score {
+            font-size: 9.5px !important;
+            font-weight: 800 !important;
+        }
+
+        .lms-verif-target-box {
+            font-size: 11px !important;
+            font-weight: 700 !important;
+            color: #111827 !important;
+            background: #FAF7F2 !important;
+            border: 1.5px solid #000000 !important;
+            border-radius: 6px !important;
+            padding: 5px 8px !important;
+            line-height: 1.35 !important;
+            word-break: break-word !important;
+        }
+        .lms-verif-ai-note {
+            font-size: 10px !important;
+            font-weight: 700 !important;
+            color: #7C2D12 !important;
+            background: #FEF3C7 !important;
+            border: 1px dashed #92400E !important;
+            border-radius: 6px !important;
+            padding: 4px 7px !important;
+            line-height: 1.35 !important;
+        }
+        .lms-verif-card.status-failed .lms-verif-ai-note {
+            background: #FFE4E6 !important;
+            color: #881337 !important;
+            border-color: #BE123C !important;
+        }
+
+        .lms-override-select,
+        .lms-essay-mini-input {
+            width: 100% !important;
+            background: #FFFFFF !important;
+            border: 1.8px solid #000000 !important;
+            border-radius: 6px !important;
+            padding: 5px 7px !important;
+            font-size: 10.5px !important;
+            font-weight: 700 !important;
+            color: #111827 !important;
+            box-shadow: 1.5px 1.5px 0px #000000 !important;
+            outline: none !important;
+        }
+        .lms-override-select:focus,
+        .lms-essay-mini-input:focus {
+            background: #FFFDF9 !important;
+            box-shadow: 2.5px 2.5px 0px #000000 !important;
+        }
+
+        .lms-multi-opt-list {
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 4px !important;
+            margin-top: 2px !important;
+        }
+        .lms-multi-opt-row {
+            display: flex !important;
+            align-items: flex-start !important;
+            gap: 6px !important;
+            font-size: 10.5px !important;
+            font-weight: 700 !important;
+            color: #111827 !important;
+            background: #FAF7F2 !important;
+            border: 1px solid #000000 !important;
+            border-radius: 5px !important;
+            padding: 4px 6px !important;
+            cursor: pointer !important;
+        }
+
+        .lms-subitem-list {
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 6px !important;
+        }
+        .lms-subitem-row {
+            background: #FAF7F2 !important;
+            border: 1.5px solid #000000 !important;
+            border-radius: 7px !important;
+            padding: 6px 7px !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 4px !important;
+        }
+        .lms-subitem-top {
+            display: flex !important;
+            justify-content: space-between !important;
+            align-items: center !important;
+            gap: 6px !important;
+        }
+        .lms-subitem-label {
+            font-size: 10.5px !important;
+            font-weight: 800 !important;
+            color: #111827 !important;
+            line-height: 1.3 !important;
+        }
+
+        .lms-verif-footer-col {
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 8px !important;
+            width: 100% !important;
+        }
+        .lms-skip-toggle-row {
+            display: flex !important;
+            align-items: center !important;
+            gap: 7px !important;
+            font-size: 11px !important;
+            font-weight: 800 !important;
+            color: #111827 !important;
+            cursor: pointer !important;
+            user-select: none !important;
+        }
+
+        /* --- STEP 2C: STATISTICS & SUMMARY UI --- */
+        .lms-kpi-banner {
+            background: #FFFBEB !important;
+            border: 2.5px solid #000000 !important;
+            border-radius: 10px !important;
+            padding: 10px 12px !important;
+            box-shadow: 3px 3px 0px #000000 !important;
+            margin-bottom: 10px !important;
+        }
+        .lms-kpi-top {
+            display: flex !important;
+            justify-content: space-between !important;
+            align-items: baseline !important;
+            margin-bottom: 6px !important;
+            gap: 6px !important;
+        }
+        .lms-kpi-ratio {
+            font-size: 14px !important;
+            font-weight: 900 !important;
+            color: #000000 !important;
+        }
+        .lms-kpi-pct {
+            font-size: 12px !important;
+            font-weight: 900 !important;
+            background: #FFDE59 !important;
+            border: 1.5px solid #000000 !important;
+            border-radius: 6px !important;
+            padding: 1px 7px !important;
+            box-shadow: 1.5px 1.5px 0px #000000 !important;
+        }
+        .lms-kpi-bar-track {
+            width: 100% !important;
+            height: 12px !important;
+            background: #FFFFFF !important;
+            border: 2px solid #000000 !important;
+            border-radius: 999px !important;
+            overflow: hidden !important;
+        }
+        .lms-kpi-bar-fill {
+            height: 100% !important;
+            background: #4ADE80 !important;
+            border-right: 2px solid #000000 !important;
+            transition: width 0.35s ease !important;
+        }
+
+        .lms-stat-grid-4 {
+            display: grid !important;
+            grid-template-columns: repeat(2, 1fr) !important;
+            gap: 7px !important;
+            margin-bottom: 10px !important;
+        }
+        .lms-stat-box4 {
+            border: 2px solid #000000 !important;
+            border-radius: 8px !important;
+            padding: 7px 9px !important;
+            box-shadow: 2px 2px 0px #000000 !important;
+            display: flex !important;
+            justify-content: space-between !important;
+            align-items: center !important;
+            gap: 6px !important;
+        }
+        .lms-stat-box4.valid { background: #BBF7D0 !important; }
+        .lms-stat-box4.manual { background: #E0E7FF !important; }
+        .lms-stat-box4.skipped { background: #FECDD3 !important; }
+        .lms-stat-box4.already { background: #F3F4F6 !important; }
+        .lms-stat-box4-lbl {
+            font-size: 10px !important;
+            font-weight: 800 !important;
+            color: #111827 !important;
+            line-height: 1.25 !important;
+        }
+        .lms-stat-num {
+            font-size: 15px !important;
+            font-weight: 900 !important;
+            color: #000000 !important;
+        }
+
+        .lms-tech-box {
+            background: #FFFFFF !important;
+            border: 2px solid #000000 !important;
+            border-radius: 9px !important;
+            padding: 9px 10px !important;
+            box-shadow: 2.5px 2.5px 0px #000000 !important;
+            margin-bottom: 10px !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 5px !important;
+        }
+        .lms-tech-row {
+            display: flex !important;
+            justify-content: space-between !important;
+            align-items: center !important;
+            font-size: 10.5px !important;
+            font-weight: 700 !important;
+            color: #374151 !important;
+            gap: 8px !important;
+        }
+        .lms-tech-val {
+            font-size: 10.5px !important;
+            font-weight: 800 !important;
+            color: #000000 !important;
+            text-align: right !important;
+        }
+
+        .lms-skip-panel {
+            background: #FFF5F6 !important;
+            border: 2px solid #000000 !important;
+            border-radius: 9px !important;
+            padding: 9px 10px !important;
+            box-shadow: 2.5px 2.5px 0px #000000 !important;
+        }
+        .lms-skip-chips {
+            display: flex !important;
+            flex-wrap: wrap !important;
+            gap: 6px !important;
+            margin: 8px 0 !important;
+        }
+        .lms-skip-chip {
+            padding: 4px 8px !important;
+            background: #FFFFFF !important;
+            border: 1.8px solid #000000 !important;
+            border-radius: 6px !important;
+            font-size: 10px !important;
+            font-weight: 900 !important;
+            color: #000000 !important;
+            cursor: pointer !important;
+            box-shadow: 1.5px 1.5px 0px #000000 !important;
+            transition: all 0.1s ease !important;
+        }
+        .lms-skip-chip:hover {
+            background: #FFDE59 !important;
+            transform: translate(-1px, -1px) !important;
+            box-shadow: 2.5px 2.5px 0px #000000 !important;
+        }
     `;
     document.head.appendChild(style);
 }
@@ -1210,7 +1850,10 @@ function showLmsHud(title, message, progressPercent = null, badgeText = "AUTO-RU
         let titleEl = document.getElementById('lms-hud-title-text') || document.getElementById('lms-hud-title');
         if (titleEl) titleEl.innerText = title;
     }
-    if (message) document.getElementById('lms-hud-msg').innerText = message;
+    if (message) {
+        let msgEl = document.getElementById('lms-hud-msg');
+        if (msgEl) msgEl.innerText = message;
+    }
     
     let badge = document.getElementById('lms-hud-status');
     if (badge && badgeText) {
@@ -1223,8 +1866,32 @@ function showLmsHud(title, message, progressPercent = null, badgeText = "AUTO-RU
     }
 
     if (progressPercent !== null) {
-        document.getElementById('lms-hud-fill').style.width = `${Math.min(100, Math.max(0, progressPercent))}%`;
+        let fillEl = document.getElementById('lms-hud-fill');
+        if (fillEl) fillEl.style.width = `${Math.min(100, Math.max(0, progressPercent))}%`;
     }
+}
+
+function setLmsHudExtraActions(actions) {
+    const hud = document.getElementById('lms-solver-hud');
+    if (!hud) return;
+    let oldWrap = hud.querySelector('.hud-extra-actions');
+    if (oldWrap) oldWrap.remove();
+    if (!Array.isArray(actions) || actions.length === 0) return;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'hud-extra-actions';
+    actions.forEach(act => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `hud-action-btn ${act.variant || ''}`;
+        btn.innerHTML = `${act.iconSvg || ''}<span>${escapeHtml(act.label || '')}</span>`;
+        btn.onclick = (e) => {
+            e.stopPropagation();
+            if (typeof act.onClick === 'function') act.onClick();
+        };
+        wrap.appendChild(btn);
+    });
+    hud.appendChild(wrap);
 }
 
 function removeLmsHud(delay = 2000) {
@@ -1313,7 +1980,16 @@ const LMS_ICONS = {
     info: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
     close: (s = 15) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
     layers: (s = 12) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
-    clock: (s = 14) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`
+    clock: (s = 14) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+    barChart: (s = 14) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
+    checkSquare: (s = 14) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
+    filter: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>`,
+    arrowLeft: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>`,
+    skipForward: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>`,
+    edit: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`,
+    refresh: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`,
+    shieldCheck: (s = 15) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>`,
+    flag: (s = 14) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`
 };
 
 function escapeHtml(text) {
@@ -1880,6 +2556,9 @@ async function readFromClipboard() {
 }
 
 function closeInPageModals() {
+    if (typeof clearVerificationPreviewHighlights === 'function') {
+        clearVerificationPreviewHighlights();
+    }
     const overlay = document.getElementById('lms-solver-modal-overlay');
     if (overlay) overlay.remove();
 }
@@ -2272,7 +2951,7 @@ async function generateReviewDocxDocument(reviewData) {
 }
 
 // Helper Header + Mode Switcher Bar (Tuckii Popup Shell)
-function buildInPageModalShell(activeMode, bodyHtml, footerHtml = "") {
+function buildInPageModalShell(activeMode, bodyHtml, footerHtml = "", modalExtraClass = "") {
     let devilIcon = '';
     try {
         devilIcon = chrome.runtime.getURL('asset/devil-svgrepo-com.svg');
@@ -2282,9 +2961,12 @@ function buildInPageModalShell(activeMode, bodyHtml, footerHtml = "") {
     const isAttemptPage = window.location.href.includes('attempt.php');
     const dotClass = isReviewPage ? 'pink' : (isAttemptPage ? '' : 'yellow');
     const pageLabel = isReviewPage ? 'Mode Review Kuis Aktif' : (isAttemptPage ? 'Mode Attempt Kuis Aktif' : 'Halaman Kuis LMS');
+    const extraCls = typeof modalExtraClass === 'string'
+        ? modalExtraClass
+        : (modalExtraClass ? 'wide-modal' : '');
 
     return `
-        <div class="lms-neo-modal">
+        <div class="lms-neo-modal ${extraCls}">
             <div class="lms-modal-topbar">
                 <div class="lms-hero-brand">
                     <div class="lms-hero-logo-box">
@@ -2569,20 +3251,91 @@ function showInPageScrapeResultModal(finalResult, structuredData) {
 }
 
 // ========================================================
-// IN-PAGE MODAL 2: 02. INJECTOR - PASTE & AUTO-FILL JAWABAN
+// IN-PAGE MODAL 2: 02. INJECTOR (STEP 2A -> STEP 2B -> STEP 2C)
 // ========================================================
+function getQuestionTypeDisplayLabel(type) {
+    switch (type) {
+        case 'single': return 'Pilgan';
+        case 'true_false': return 'True/False';
+        case 'multi': return 'Multi-Pilih';
+        case 'matching': return 'Matching';
+        case 'essay': return 'Isian/Essay';
+        default: return 'Soal';
+    }
+}
+
+function resetInjectSessionStorage(callback) {
+    clearVerificationPreviewHighlights();
+    if (typeof clearQuizNavColors === 'function') clearQuizNavColors();
+    chrome.storage.local.remove([
+        'savedAnswers',
+        'consumedEntryIndexes',
+        'injectAuditLog',
+        'lastInjectSummary',
+        'injectSessionStats',
+        'verificationDecisions',
+        'isAutoFilling'
+    ], () => {
+        if (typeof callback === 'function') callback();
+    });
+}
+
+function navigateToQuestionNumber(questionNo) {
+    const targetNo = String(questionNo || '').trim();
+    if (!targetNo) return;
+
+    // 1. Cek apakah soal berada pada halaman aktif saat ini
+    const currentQuestions = Array.from(document.querySelectorAll('.que'));
+    const localMatch = currentQuestions.find((q, idx) => {
+        const qn = q.querySelector('.qno')?.innerText.trim() || String(idx + 1);
+        return qn === targetNo;
+    });
+
+    if (localMatch) {
+        closeInPageModals();
+        localMatch.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        localMatch.classList.add('lms-solver-preview-focus');
+        setTimeout(() => localMatch.classList.remove('lms-solver-preview-focus'), 2400);
+        return;
+    }
+
+    // 2. Jika berada di halaman lain, cari tombol navigasi soal Moodle (.qnbutton)
+    const navButtons = Array.from(document.querySelectorAll('#mod_quiz_navblock .qnbutton, .qn_buttons .qnbutton, a.qnbutton'));
+    const targetBtn = navButtons.find(btn => {
+        const clone = btn.cloneNode(true);
+        clone.querySelectorAll('.accesshide, .sr-only, .thispageholder, .trafficlight').forEach(el => el.remove());
+        const numTxt = clone.innerText.replace(/\D+/g, '').trim();
+        return numTxt === targetNo;
+    });
+
+    if (targetBtn) {
+        closeInPageModals();
+        if (targetBtn.href) {
+            window.location.href = targetBtn.href;
+        } else {
+            targetBtn.click();
+        }
+    } else {
+        showInPageToast(`Navigasi Soal No. ${targetNo} tidak ditemukan di halaman ini.`, "warning");
+    }
+}
+
+// TAHAP 2A: INPUT JAWABAN AI
 function showInPagePasteModal() {
     ensureInjectedStyles();
     closeInPageModals();
 
-    chrome.storage.local.get(['savedAnswers'], (data) => {
+    chrome.storage.local.get(['savedAnswers', 'lastInjectSummary'], (data) => {
         const draftAnswers = data.savedAnswers || "";
+        const hasSummary = Boolean(data.lastInjectSummary && typeof data.lastInjectSummary === 'object');
+        const initialParsed = summarizeParsedInput(draftAnswers);
+        const initBadgeClass = initialParsed.state === 'ok' ? 'green' : (initialParsed.state === 'invalid' ? 'pink' : '');
 
         const bodyHtml = `
             <div class="lms-folder-card card-inject">
                 <div class="lms-folder-tab">
                     ${LMS_ICONS.cpu(11)}
-                    <span>02. INJECTOR</span>
+                    <span>02. INJECTOR — TAHAP 2A</span>
                 </div>
                 <div class="lms-folder-card-body">
                     <div class="lms-card-header-row">
@@ -2590,28 +3343,34 @@ function showInPagePasteModal() {
                             ${LMS_ICONS.target(20)}
                         </div>
                         <div class="lms-card-meta-pill">
-                            <span>Format: 1. a. Jawaban</span>
-                            <span class="lms-badge-pill green">READY</span>
+                            <span>Zero False Positive</span>
+                            <span class="lms-badge-pill ${initBadgeClass}" id="lms-live-parser-badge">${escapeHtml(initialParsed.label)}</span>
                         </div>
                     </div>
-                    <h3 class="lms-card-title">Auto-Fill Jawaban</h3>
-                    <p class="lms-card-desc">Paste jawaban dari AI. Ekstensi otomatis memilih opsi radio / checkbox / dropdown / isian &amp; lanjut halaman.</p>
+                    <h3 class="lms-card-title">Input Jawaban AI</h3>
+                    <p class="lms-card-desc">Tempel jawaban AI (Teks bernomor atau JSON). Sistem memverifikasi kecocokan teks sebelum menyentuh kuis.</p>
 
-                    <textarea id="lms-paste-textarea" class="lms-neo-textarea" placeholder="# Paste jawaban AI di sini...&#10;Contoh Berhuruf: 1. a. Event-based coordination&#10;Contoh Tanpa Huruf: 2. False&#10;Contoh Checkbox: 3. a. Opsi 1 | c. Opsi 3&#10;Contoh Beranak: 4. a. Sub A: Opsi 1 | b. Sub B: Opsi 2&#10;Contoh Isian: 5. SDD">${escapeHtml(draftAnswers)}</textarea>
+                    <textarea id="lms-paste-textarea" class="lms-neo-textarea" spellcheck="false" autocomplete="off" data-gramm="false" data-gramm_editor="false" data-enable-grammarly="false" placeholder="# Paste jawaban AI (Teks atau JSON) di sini...&#10;1. a. Event-based coordination&#10;2. False&#10;3. a. Opsi 1 | c. Opsi 3&#10;4. a. Sub A: Opsi 1 | b. Sub B: Opsi 2&#10;5. SDD">${escapeHtml(draftAnswers)}</textarea>
 
                     <div class="lms-textarea-quick-bar">
-                        <button class="lms-quick-chip" id="lms-btn-paste-clipboard">
+                        <button type="button" class="lms-quick-chip" id="lms-btn-paste-clipboard">
                             ${LMS_ICONS.clipboard(12)}
                             <span>Paste Clipboard</span>
                         </button>
-                        <button class="lms-quick-chip" id="lms-btn-toggle-cheatsheet">
+                        <button type="button" class="lms-quick-chip" id="lms-btn-toggle-cheatsheet">
                             ${LMS_ICONS.info(12)}
                             <span>Contoh Format</span>
                         </button>
-                        <button class="lms-quick-chip" id="lms-btn-clear-paste">
+                        <button type="button" class="lms-quick-chip" id="lms-btn-clear-paste">
                             ${LMS_ICONS.trash(12)}
                             <span>Bersihkan</span>
                         </button>
+                        ${hasSummary ? `
+                        <button type="button" class="lms-quick-chip" id="lms-btn-open-last-stats">
+                            ${LMS_ICONS.barChart(12)}
+                            <span>Statistik Sesi</span>
+                        </button>
+                        ` : ''}
                     </div>
 
                     <div id="lms-cheatsheet-box" class="lms-cheatsheet-box" style="display:none;">
@@ -2619,12 +3378,12 @@ function showInPagePasteModal() {
                         <div class="lms-cheatsheet-item"><b>Tanpa Huruf (True/False):</b> <code>2. False</code></div>
                         <div class="lms-cheatsheet-item"><b>Checkbox (Pilih Banyak):</b> <code>3. a. Opsi 1 | c. Opsi 3</code></div>
                         <div class="lms-cheatsheet-item"><b>Menjodohkan / Sub-soal:</b> <code>4. a. Sub A: Opsi 1 | b. Sub B: Opsi 2</code></div>
-                        <div class="lms-cheatsheet-item"><b>Isian Singkat:</b> <code>5. SDD</code></div>
+                        <div class="lms-cheatsheet-item"><b>Isian Singkat / JSON:</b> <code>5. SDD</code> / <code>[{"no":1,"answer":"a. Teks"}]</code></div>
                     </div>
 
-                    <button class="lms-neo-btn btn-purple" id="lms-btn-start-inject">
-                        ${LMS_ICONS.bolt(15)}
-                        <span>2. Isi Jawaban (Inject) &amp; Next</span>
+                    <button type="button" class="lms-neo-btn btn-purple" id="lms-btn-start-inject">
+                        ${LMS_ICONS.shieldCheck(15)}
+                        <span>Verifikasi Jawaban</span>
                     </button>
                 </div>
             </div>
@@ -2637,10 +3396,20 @@ function showInPagePasteModal() {
         attachModalNavHandlers(overlay);
 
         const textarea = overlay.querySelector('#lms-paste-textarea');
+        const liveBadge = overlay.querySelector('#lms-live-parser-badge');
+
+        const refreshLiveBadge = (rawVal) => {
+            if (!liveBadge) return;
+            const info = summarizeParsedInput(rawVal);
+            liveBadge.textContent = info.label;
+            liveBadge.className = `lms-badge-pill ${info.state === 'ok' ? 'green' : (info.state === 'invalid' ? 'pink' : '')}`;
+        };
+
         textarea.focus();
 
         textarea.addEventListener('input', () => {
             const val = textarea.value;
+            refreshLiveBadge(val);
             if (val.trim()) chrome.storage.local.set({ savedAnswers: val });
             else chrome.storage.local.remove(['savedAnswers']);
         });
@@ -2659,6 +3428,7 @@ function showInPagePasteModal() {
                 const clipText = await readFromClipboard();
                 if (clipText) {
                     textarea.value = clipText;
+                    refreshLiveBadge(clipText);
                     chrome.storage.local.set({ savedAnswers: clipText });
                     showInPageToast("Berhasil ditempel dari Clipboard!");
                 } else {
@@ -2672,55 +3442,792 @@ function showInPagePasteModal() {
         if (btnClear) {
             btnClear.onclick = () => {
                 textarea.value = "";
+                refreshLiveBadge("");
                 chrome.storage.local.remove(['savedAnswers', 'isAutoFilling']);
                 showInPageToast("Input dibersihkan!");
                 textarea.focus();
             };
         }
 
-        const btnInject = overlay.querySelector('#lms-btn-start-inject');
-        if (btnInject) {
-            btnInject.onclick = () => {
+        const btnStats = overlay.querySelector('#lms-btn-open-last-stats');
+        if (btnStats && data.lastInjectSummary) {
+            btnStats.onclick = () => {
+                showInPageInjectStatsModal(data.lastInjectSummary);
+            };
+        }
+
+        const btnVerify = overlay.querySelector('#lms-btn-start-inject');
+        if (btnVerify) {
+            btnVerify.onclick = () => {
                 const text = textarea.value.trim();
                 if (!text) {
                     showInPageToast("Paste jawaban AI terlebih dahulu!", "warning");
                     textarea.focus();
                     return;
                 }
-                if (!window.location.href.includes('attempt.php')) {
-                    chrome.storage.local.set({ savedAnswers: text });
-                    showInPageToast("Jawaban disimpan! Buka halaman attempt.php untuk mulai mengisi.", "warning");
-                    return;
-                }
-
-                btnInject.disabled = true;
-                btnInject.innerHTML = `${LMS_ICONS.bolt(15)}<span>Memulai Pengisian Kuis...</span>`;
-
-                let firstQ = document.querySelector('.que .qno')?.innerText.trim();
-
-                chrome.storage.local.set({ savedAnswers: text, isAutoFilling: true }, () => {
-                    chrome.storage.local.remove(['consumedEntryIndexes', 'injectAuditLog']);
-                    closeInPageModals();
-
-                    if (firstQ && parseInt(firstQ) > 1 && window.location.href.includes('attempt.php')) {
-                        let q1Btn = document.querySelector('.qnbutton[href*="page=0"], a.qnbutton:first-of-type, #mod_quiz_navblock a.qnbutton');
-                        if (q1Btn && q1Btn.href) {
-                            showLmsHud("AUTO-FILL INJECTOR", "Kembali ke Halaman 1 untuk mulai mengisi dari Soal No. 1...", 10);
-                            window.location.href = q1Btn.href;
-                            return;
-                        } else if (window.location.search.includes('page=')) {
-                            showLmsHud("AUTO-FILL INJECTOR", "Kembali ke Halaman 1 untuk mulai mengisi dari Soal No. 1...", 10);
-                            window.location.search = window.location.search.replace(/page=\d+/, 'page=0');
-                            return;
-                        }
+                chrome.storage.local.set({ savedAnswers: text }, () => {
+                    if (!window.location.href.includes('attempt.php')) {
+                        showInPageToast("Jawaban disimpan! Buka halaman attempt.php untuk verifikasi jawaban.", "warning");
+                        return;
                     }
-
-                    showLmsHud("AUTO-FILL INJECTOR", "Mempersiapkan pengisian jawaban kuis...", 15);
-                    autoFillAndNext();
+                    const parsedInfo = summarizeParsedInput(text);
+                    if (parsedInfo.state === 'invalid') {
+                        showInPageToast("Format jawaban tidak terdeteksi! Periksa contoh format.", "warning");
+                        return;
+                    }
+                    showInPageVerificationModal(text);
                 });
             };
         }
     });
+}
+
+// Helper: Tentukan jumlah kolom dinamis Tahap 2B (<=10: 2, <=15: 3, <=20: 4, >=21: 5)
+function getVerificationGridColumns(totalCount) {
+    if (totalCount <= 10) return 2;
+    if (totalCount <= 15) return 3;
+    if (totalCount <= 20) return 4;
+    return 5;
+}
+
+// Helper: Cek apakah halaman aktif saat ini adalah halaman yang memuat Soal No. 1
+function isOnFirstQuestionPage() {
+    const q1Nav = document.getElementById('quiznavbutton1');
+    if (q1Nav && q1Nav.classList.contains('thispage')) return true;
+    const firstQEl = document.querySelector('.que .qno');
+    if (firstQEl && firstQEl.innerText.trim() === '1') return true;
+    return false;
+}
+
+// Helper: Arahkan halaman ke Soal No. 1 untuk memulai inject dari awal
+function navigateToFirstQuestionPage() {
+    const q1Btn = document.getElementById('quiznavbutton1')
+        || document.querySelector('#mod_quiz_navblock .qnbutton[data-quiz-page="0"]')
+        || document.querySelector('.qnbutton[href*="page=0"]');
+
+    if (q1Btn && q1Btn.href && !q1Btn.href.endsWith('#') && q1Btn.href !== window.location.href) {
+        window.location.href = q1Btn.href;
+        return true;
+    }
+    if (q1Btn && q1Btn.getAttribute('href') && q1Btn.getAttribute('href').includes('attempt.php')) {
+        window.location.href = q1Btn.getAttribute('href').replace(/#.*$/, '');
+        return true;
+    }
+    if (window.location.search.includes('page=')) {
+        window.location.search = window.location.search.replace(/page=\d+/, 'page=0');
+        return true;
+    }
+    if (q1Btn) {
+        q1Btn.click();
+        return true;
+    }
+    return false;
+}
+
+// Helper: Ringkasan huruf opsi + potongan teks jawaban untuk kartu minimalis 2B
+function getMiniCardDisplayParts(item) {
+    if (!item) return { letter: "", snippet: "-" };
+    if (item.type === 'single' || item.type === 'true_false') {
+        const sel = item.selectedOptions && item.selectedOptions[0] ? item.selectedOptions[0] : null;
+        if (!sel) return { letter: "", snippet: item.aiRawTarget ? item.aiRawTarget.slice(0, 42) : "-" };
+        return {
+            letter: sel.letter ? `${sel.letter.toLowerCase()}.` : "",
+            snippet: sel.text || sel.cleanedText || "-"
+        };
+    }
+    if (item.type === 'multi') {
+        const sels = item.selectedOptions || [];
+        if (sels.length === 0) return { letter: "", snippet: "-" };
+        const joined = sels.map(s => `${s.letter ? `${s.letter.toLowerCase()}. ` : ''}${s.text}`).join(' | ');
+        return { letter: "", snippet: joined };
+    }
+    if (item.type === 'matching') {
+        const subs = item.subItems || [];
+        const filled = subs.filter(s => s.matchedOption);
+        if (filled.length === 0) return { letter: "", snippet: "-" };
+        const joined = filled.map(s => `${s.subLetter}: ${s.matchedOption.text}`).join(' | ');
+        return { letter: "", snippet: joined };
+    }
+    if (item.type === 'essay') {
+        return { letter: "", snippet: (item.essayText || "").trim() || "-" };
+    }
+    return { letter: "", snippet: "-" };
+}
+
+// TAHAP 2B: VERIFIKASI JAWABAN (GRID MINIMALIS 2-5 KOLOM, SELURUH SOAL, CLICK-TO-EDIT)
+function showInPageVerificationModal(answersText, prebuiltPlan = null) {
+    ensureInjectedStyles();
+    closeInPageModals();
+
+    const loadAndRender = (rawAnswers) => {
+        if (!window.location.href.includes('attempt.php')) {
+            showInPageToast("Buka halaman attempt.php terlebih dahulu untuk verifikasi jawaban.", "warning");
+            showInPagePasteModal();
+            return;
+        }
+
+        chrome.storage.local.get(['skipAlreadyAnswered', 'scrapeStructuredData', 'verificationDecisions'], (pref) => {
+            let skipAlreadyAnswered = pref.skipAlreadyAnswered !== false;
+            const plan = Array.isArray(prebuiltPlan)
+                ? prebuiltPlan
+                : buildFullQuizVerificationPlan(rawAnswers || "", pref.scrapeStructuredData || null, pref.verificationDecisions || null);
+
+            let activeFilter = 'all';
+            let selectedEditIdx = null;
+
+            if (plan.length === 0) {
+                showInPageToast("Tidak ditemukan soal kuis untuk diverifikasi.", "warning");
+                showInPagePasteModal();
+                return;
+            }
+
+            const recomputeMatchingParentState = (item) => {
+                if (item.type !== 'matching' || !Array.isArray(item.subItems)) return;
+                const allValid = item.subItems.length > 0 && item.subItems.every(s => s.status === 'VALID');
+                const allFailed = item.subItems.length > 0 && item.subItems.every(s => s.status === 'FAILED');
+                item.isManualOverride = item.subItems.some(s => s.isManualOverride);
+                if (allValid) {
+                    item.status = 'VALID';
+                    item.checked = item.subItems.every(s => s.checked);
+                } else if (allFailed) {
+                    item.status = 'FAILED';
+                    item.checked = false;
+                } else {
+                    item.status = 'NEEDS_REVIEW';
+                    item.checked = item.subItems.every(s => s.checked);
+                }
+                const sumScores = item.subItems.reduce((acc, s) => acc + (s.score || 0), 0);
+                item.score = item.subItems.length > 0 ? Math.round(sumScores / item.subItems.length) : 0;
+            };
+
+            const renderEditorDrawerHtml = (idx) => {
+                if (idx === null || idx === undefined || !plan[idx]) return '';
+                const item = plan[idx];
+
+                let editorBody = '';
+                if (item.type === 'single' || item.type === 'true_false') {
+                    const sel = item.selectedOptions && item.selectedOptions[0] ? item.selectedOptions[0] : null;
+                    const noteHtml = (!item.isManualOverride && item.status !== 'VALID') ? `
+                        <div class="lms-verif-ai-note">
+                            <div><b>AI:</b> ${escapeHtml(item.aiRawTarget || '(Kosong)')}</div>
+                            ${item.reason ? `<div>${escapeHtml(item.reason)}</div>` : ''}
+                        </div>
+                    ` : '';
+                    const selectOptsHtml = (item.availableOptions || []).map(opt => {
+                        const isSel = sel && sel.index === opt.index;
+                        const lbl = `${opt.letter ? `${opt.letter.toLowerCase()}. ` : ''}${opt.text}`;
+                        return `<option value="${opt.index}" ${isSel ? 'selected' : ''}>${escapeHtml(lbl)}</option>`;
+                    }).join('');
+
+                    editorBody = `
+                        ${noteHtml}
+                        <select class="lms-override-select" data-override-single="${idx}">
+                            <option value="">-- Pilih Opsi Jawaban --</option>
+                            ${selectOptsHtml}
+                        </select>
+                    `;
+                } else if (item.type === 'multi') {
+                    const selectedIdxSet = new Set((item.selectedOptions || []).map(o => o.index));
+                    const noteHtml = (!item.isManualOverride && item.status !== 'VALID') ? `
+                        <div class="lms-verif-ai-note">
+                            <div><b>AI:</b> ${escapeHtml(item.aiRawTarget || '(Kosong)')}</div>
+                            ${item.reason ? `<div>${escapeHtml(item.reason)}</div>` : ''}
+                        </div>
+                    ` : '';
+                    const multiRowsHtml = (item.availableOptions || []).map(opt => {
+                        const isTick = selectedIdxSet.has(opt.index);
+                        const lbl = `${opt.letter ? `${opt.letter.toLowerCase()}. ` : ''}${opt.text}`;
+                        return `
+                            <label class="lms-multi-opt-row">
+                                <input type="checkbox" class="lms-verif-checkbox" data-override-multi="${idx}:${opt.index}" ${isTick ? 'checked' : ''}>
+                                <span>${escapeHtml(lbl)}</span>
+                            </label>
+                        `;
+                    }).join('');
+                    editorBody = `${noteHtml}<div class="lms-multi-opt-list">${multiRowsHtml}</div>`;
+                } else if (item.type === 'matching') {
+                    const subHtml = (item.subItems || []).map((sub, sIdx) => {
+                        const subOptsHtml = (sub.availableOptions || []).map(opt => {
+                            const isSel = sub.matchedOption && sub.matchedOption.value === opt.value;
+                            return `<option value="${escapeHtml(opt.value)}" ${isSel ? 'selected' : ''}>${escapeHtml(opt.text)}</option>`;
+                        }).join('');
+                        return `
+                            <div class="lms-subitem-row">
+                                <div class="lms-subitem-top">
+                                    <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;">
+                                        <input type="checkbox" class="lms-verif-checkbox" data-sub-check="${idx}:${sIdx}" ${sub.checked ? 'checked' : ''}>
+                                        <span class="lms-subitem-label">${escapeHtml(sub.subLetter)}. ${escapeHtml(sub.subLabel)}</span>
+                                    </label>
+                                </div>
+                                <select class="lms-override-select" data-override-match="${idx}:${sIdx}">
+                                    <option value="">-- Pilih Jawaban --</option>
+                                    ${subOptsHtml}
+                                </select>
+                            </div>
+                        `;
+                    }).join('');
+                    editorBody = `<div class="lms-subitem-list">${subHtml}</div>`;
+                } else if (item.type === 'essay') {
+                    editorBody = `
+                        <input type="text" class="lms-essay-mini-input" data-override-essay="${idx}" spellcheck="false" autocomplete="off" value="${escapeHtml(item.essayText || '')}" placeholder="Ketik jawaban isian...">
+                    `;
+                }
+
+                return `
+                    <div class="lms-verif-editor-drawer" id="lms-verif-editor-drawer">
+                        <div class="lms-verif-editor-head">
+                            <span class="lms-verif-editor-title">
+                                ${LMS_ICONS.edit(13)}
+                                <span>Koreksi Soal No. ${escapeHtml(item.questionNo)}</span>
+                            </span>
+                            <div style="display:inline-flex;gap:6px;align-items:center;">
+                                <button type="button" class="lms-quick-chip" data-jump-editor-q="${escapeHtml(item.questionNo)}">
+                                    ${LMS_ICONS.arrowUpRight(11)}
+                                    <span>Ke Soal</span>
+                                </button>
+                                <button type="button" class="lms-quick-chip" id="lms-btn-close-editor">
+                                    ${LMS_ICONS.close(11)}
+                                </button>
+                            </div>
+                        </div>
+                        ${editorBody}
+                    </div>
+                `;
+            };
+
+            const renderModal = () => {
+                try {
+                    applyVerificationPreviewHighlights(plan);
+                } catch (hlErr) {
+                    console.warn("LMS Solver preview highlight warning:", hlErr);
+                }
+
+                const counts = {
+                    all: plan.length,
+                    valid: plan.filter(it => it.status === 'VALID').length,
+                    review: plan.filter(it => it.status === 'NEEDS_REVIEW').length,
+                    failed: plan.filter(it => it.status === 'FAILED').length
+                };
+
+                const colCount = getVerificationGridColumns(plan.length);
+                const colsClass = `cols-${colCount}`;
+
+                const filteredItems = plan.map((item, idx) => ({ item, idx })).filter(({ item }) => {
+                    if (activeFilter === 'valid') return item.status === 'VALID';
+                    if (activeFilter === 'review') return item.status === 'NEEDS_REVIEW';
+                    if (activeFilter === 'failed') return item.status === 'FAILED';
+                    return true;
+                });
+
+                const cardsHtml = filteredItems.length === 0 ? `
+                    <div class="lms-verif-target-box" style="grid-column: 1 / -1; text-align:center !important; padding:14px !important;">
+                        Tidak ada soal pada filter ini.
+                    </div>
+                ` : filteredItems.map(({ item, idx }) => {
+                    const cardStatusClass = item.isManualOverride
+                        ? 'status-manual'
+                        : (item.status === 'VALID' ? 'status-valid' : (item.status === 'NEEDS_REVIEW' ? 'status-review' : 'status-failed'));
+                    const isSelectedCls = selectedEditIdx === idx ? 'is-selected' : '';
+                    const parts = getMiniCardDisplayParts(item);
+
+                    return `
+                        <div class="lms-verif-card-mini ${cardStatusClass} ${isSelectedCls}" data-open-editor="${idx}" title="Klik untuk koreksi Soal ${escapeHtml(item.questionNo)}">
+                            <input type="checkbox" class="lms-verif-checkbox" data-main-check="${idx}" ${item.checked ? 'checked' : ''}>
+                            <div class="lms-verif-mini-body">
+                                <div class="lms-verif-mini-top">
+                                    <span class="lms-verif-mini-num">${escapeHtml(item.questionNo)}.</span>
+                                    ${parts.letter ? `<span class="lms-verif-mini-letter">${escapeHtml(parts.letter)}</span>` : ''}
+                                </div>
+                                <div class="lms-verif-mini-snippet">${escapeHtml(parts.snippet)}</div>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+
+                const bodyHtml = `
+                    <div class="lms-folder-card card-inject">
+                        <div class="lms-folder-tab">
+                            ${LMS_ICONS.shieldCheck(11)}
+                            <span>02. INJECTOR — TAHAP 2B</span>
+                        </div>
+                        <div class="lms-folder-card-body">
+                            <div class="lms-verif-topbar">
+                                <button type="button" class="lms-btn-back-edit" id="lms-btn-edit-answers">
+                                    ${LMS_ICONS.arrowLeft(13)}
+                                    <span>Edit Teks</span>
+                                </button>
+                                <span class="lms-badge-pill purple">${plan.length} SOAL</span>
+                            </div>
+
+                            <div class="lms-filter-tabs">
+                                <button type="button" class="lms-filter-tab ${activeFilter === 'all' ? 'active-all' : ''}" data-filter="all">
+                                    <span>Semua (${counts.all})</span>
+                                </button>
+                                <button type="button" class="lms-filter-tab ${activeFilter === 'valid' ? 'active-valid' : ''}" data-filter="valid">
+                                    <span>Valid (${counts.valid})</span>
+                                </button>
+                                <button type="button" class="lms-filter-tab ${activeFilter === 'review' ? 'active-review' : ''}" data-filter="review">
+                                    <span>Cek (${counts.review})</span>
+                                </button>
+                                <button type="button" class="lms-filter-tab ${activeFilter === 'failed' ? 'active-failed' : ''}" data-filter="failed">
+                                    <span>Gagal (${counts.failed})</span>
+                                </button>
+                            </div>
+
+                            <div class="lms-verif-grid ${colsClass}">
+                                ${cardsHtml}
+                            </div>
+
+                            ${renderEditorDrawerHtml(selectedEditIdx)}
+                        </div>
+                    </div>
+                `;
+
+                const footerHtml = `
+                    <div class="lms-verif-footer-col">
+                        <label class="lms-skip-toggle-row">
+                            <input type="checkbox" class="lms-verif-checkbox" id="lms-chk-skip-filled" ${skipAlreadyAnswered ? 'checked' : ''}>
+                            <span>Lewati soal yang sudah terisi</span>
+                        </label>
+                        <button type="button" class="lms-neo-btn btn-purple" id="lms-btn-execute-inject">
+                            ${LMS_ICONS.bolt(15)}
+                            <span>Inject Jawaban</span>
+                        </button>
+                    </div>
+                `;
+
+                let overlay = document.getElementById('lms-solver-modal-overlay');
+                if (!overlay) {
+                    overlay = document.createElement('div');
+                    overlay.id = 'lms-solver-modal-overlay';
+                    document.body.appendChild(overlay);
+                }
+                overlay.innerHTML = buildInPageModalShell('inject', bodyHtml, footerHtml, `wide-modal ${colsClass}`);
+                attachModalNavHandlers(overlay);
+
+                // Tombol kembali "Edit Teks"
+                const btnBackEdit = overlay.querySelector('#lms-btn-edit-answers');
+                if (btnBackEdit) {
+                    btnBackEdit.onclick = () => {
+                        clearVerificationPreviewHighlights();
+                        showInPagePasteModal();
+                    };
+                }
+
+                // Tab filter
+                overlay.querySelectorAll('[data-filter]').forEach(tabBtn => {
+                    tabBtn.onclick = () => {
+                        activeFilter = tabBtn.getAttribute('data-filter') || 'all';
+                        renderModal();
+                    };
+                });
+
+                // Klik kartu -> buka / tutup panel koreksi (muncul ketika klik)
+                overlay.querySelectorAll('[data-open-editor]').forEach(cardEl => {
+                    cardEl.onclick = (e) => {
+                        if (e.target && e.target.matches && e.target.matches('input[type="checkbox"]')) return;
+                        const idx = Number(cardEl.getAttribute('data-open-editor'));
+                        selectedEditIdx = (selectedEditIdx === idx) ? null : idx;
+                        renderModal();
+                    };
+                });
+
+                // Tutup panel editor
+                const btnCloseEd = overlay.querySelector('#lms-btn-close-editor');
+                if (btnCloseEd) {
+                    btnCloseEd.onclick = () => {
+                        selectedEditIdx = null;
+                        renderModal();
+                    };
+                }
+
+                // Tombol loncat ke soal dari panel editor
+                overlay.querySelectorAll('[data-jump-editor-q]').forEach(btn => {
+                    btn.onclick = () => {
+                        const qNo = btn.getAttribute('data-jump-editor-q');
+                        navigateToQuestionNumber(qNo);
+                    };
+                });
+
+                // Checkbox persetujuan di kartu
+                overlay.querySelectorAll('[data-main-check]').forEach(chk => {
+                    chk.onclick = (e) => e.stopPropagation();
+                    chk.onchange = () => {
+                        const qIdx = Number(chk.getAttribute('data-main-check'));
+                        const targetItem = plan[qIdx];
+                        if (!targetItem) return;
+                        targetItem.checked = chk.checked;
+                        if (targetItem.type === 'matching' && Array.isArray(targetItem.subItems)) {
+                            targetItem.subItems.forEach(s => {
+                                s.checked = chk.checked && Boolean(s.matchedOption);
+                            });
+                        }
+                        applyVerificationPreviewHighlights(plan);
+                    };
+                });
+
+                // Checkbox sub-soal pada matching
+                overlay.querySelectorAll('[data-sub-check]').forEach(subChk => {
+                    subChk.onchange = () => {
+                        const [qIdxStr, sIdxStr] = (subChk.getAttribute('data-sub-check') || '').split(':');
+                        const targetItem = plan[Number(qIdxStr)];
+                        const sub = targetItem?.subItems?.[Number(sIdxStr)];
+                        if (!sub) return;
+                        if (subChk.checked && !sub.matchedOption) {
+                            subChk.checked = false;
+                            showInPageToast("Pilih jawaban dropdown sub-soal terlebih dahulu!", "warning");
+                            return;
+                        }
+                        sub.checked = subChk.checked;
+                        targetItem.checked = targetItem.subItems.every(s => s.checked);
+                        applyVerificationPreviewHighlights(plan);
+                    };
+                });
+
+                // Inline Override Single / True-False
+                overlay.querySelectorAll('[data-override-single]').forEach(selEl => {
+                    selEl.onchange = () => {
+                        const qIdx = Number(selEl.getAttribute('data-override-single'));
+                        const targetItem = plan[qIdx];
+                        if (!targetItem) return;
+                        const chosenVal = selEl.value;
+                        if (chosenVal === "") return;
+                        const chosenOpt = (targetItem.availableOptions || []).find(o => String(o.index) === String(chosenVal));
+                        if (chosenOpt) {
+                            targetItem.selectedOptions = [chosenOpt];
+                            targetItem.isManualOverride = true;
+                            targetItem.status = 'VALID';
+                            targetItem.checked = true;
+                            targetItem.score = 100;
+                            targetItem.reason = 'Dipilih secara manual oleh pengguna.';
+                            renderModal();
+                        }
+                    };
+                });
+
+                // Inline Override Multi-checkbox
+                overlay.querySelectorAll('[data-override-multi]').forEach(mChk => {
+                    mChk.onchange = () => {
+                        const [qIdxStr, optIdxStr] = (mChk.getAttribute('data-override-multi') || '').split(':');
+                        const targetItem = plan[Number(qIdxStr)];
+                        if (!targetItem) return;
+                        const optObj = (targetItem.availableOptions || []).find(o => String(o.index) === String(optIdxStr));
+                        if (!optObj) return;
+
+                        const currentMap = new Map((targetItem.selectedOptions || []).map(o => [o.index, o]));
+                        if (mChk.checked) currentMap.set(optObj.index, optObj);
+                        else currentMap.delete(optObj.index);
+
+                        targetItem.selectedOptions = Array.from(currentMap.values()).sort((a, b) => a.index - b.index);
+                        targetItem.isManualOverride = true;
+                        targetItem.checked = targetItem.selectedOptions.length > 0;
+                        targetItem.status = targetItem.checked ? 'VALID' : 'FAILED';
+                        targetItem.score = targetItem.checked ? 100 : 0;
+                        targetItem.matchRatioText = `${targetItem.selectedOptions.length} dipilih manual`;
+                        renderModal();
+                    };
+                });
+
+                // Inline Override Matching
+                overlay.querySelectorAll('[data-override-match]').forEach(mSel => {
+                    mSel.onchange = () => {
+                        const [qIdxStr, sIdxStr] = (mSel.getAttribute('data-override-match') || '').split(':');
+                        const targetItem = plan[Number(qIdxStr)];
+                        const sub = targetItem?.subItems?.[Number(sIdxStr)];
+                        if (!sub) return;
+                        const val = mSel.value;
+                        const foundOpt = (sub.availableOptions || []).find(o => o.value === val);
+                        if (foundOpt) {
+                            sub.matchedOption = foundOpt;
+                            sub.isManualOverride = true;
+                            sub.status = 'VALID';
+                            sub.checked = true;
+                            sub.score = 100;
+                            sub.reason = 'Dipilih manual oleh pengguna.';
+                            recomputeMatchingParentState(targetItem);
+                            renderModal();
+                        }
+                    };
+                });
+
+                // Inline Edit Essay
+                overlay.querySelectorAll('[data-override-essay]').forEach(inp => {
+                    inp.oninput = () => {
+                        const qIdx = Number(inp.getAttribute('data-override-essay'));
+                        const targetItem = plan[qIdx];
+                        if (!targetItem) return;
+                        targetItem.essayText = inp.value;
+                        targetItem.isManualOverride = true;
+                        const hasTxt = inp.value.trim().length > 0;
+                        targetItem.checked = hasTxt;
+                        targetItem.status = hasTxt ? 'VALID' : 'FAILED';
+                        targetItem.score = hasTxt ? 100 : 0;
+                        const parentChk = overlay.querySelector(`[data-main-check="${qIdx}"]`);
+                        if (parentChk) parentChk.checked = hasTxt;
+                    };
+                });
+
+                // Toggle Lewati soal sudah terisi
+                const skipChk = overlay.querySelector('#lms-chk-skip-filled');
+                if (skipChk) {
+                    skipChk.onchange = () => {
+                        skipAlreadyAnswered = skipChk.checked;
+                        chrome.storage.local.set({ skipAlreadyAnswered });
+                    };
+                }
+
+                // Eksekusi Utama: "Inject Jawaban" — otomatis mulai dari Soal No. 1
+                const btnExec = overlay.querySelector('#lms-btn-execute-inject');
+                if (btnExec) {
+                    btnExec.onclick = () => {
+                        clearVerificationPreviewHighlights();
+                        closeInPageModals();
+
+                        const decisions = serializeVerificationDecisions(plan);
+                        const onPageOne = isOnFirstQuestionPage();
+
+                        chrome.storage.local.remove(['injectSessionStats', 'injectAuditLog', 'lastInjectSummary'], () => {
+                            chrome.storage.local.set({
+                                savedAnswers: rawAnswers,
+                                skipAlreadyAnswered: skipAlreadyAnswered,
+                                verificationDecisions: decisions,
+                                isAutoFilling: true
+                            }, () => {
+                                if (!onPageOne) {
+                                    showLmsHud("INJECTOR AKTIF", "Kembali ke Halaman 1 untuk memulai dari Soal No. 1...", 10, "KE NO. 1");
+                                    if (navigateToFirstQuestionPage()) {
+                                        return;
+                                    }
+                                }
+                                // Sudah di Halaman 1: bangun plan DOM halaman aktif + terapkan keputusan verifikasi 2B
+                                const localDomPlan = applyVerificationDecisionsToPlan(buildVerificationPlan(rawAnswers), decisions);
+                                executeVerifiedPlan(localDomPlan, { skipAlreadyAnswered });
+                            });
+                        });
+                    };
+                }
+            };
+
+            renderModal();
+        });
+    };
+
+    if (typeof answersText === 'string' && answersText.trim().length > 0) {
+        loadAndRender(answersText);
+    } else {
+        chrome.storage.local.get(['savedAnswers'], (d) => {
+            if (!d.savedAnswers || !d.savedAnswers.trim()) {
+                showInPagePasteModal();
+                return;
+            }
+            loadAndRender(d.savedAnswers);
+        });
+    }
+}
+
+// TAHAP 2C: STATISTIK & SUMMARY HASIL INJECT
+function showInPageInjectStatsModal(summaryInput = null) {
+    ensureInjectedStyles();
+    closeInPageModals();
+
+    const renderStats = (summary) => {
+        if (!summary || typeof summary !== 'object') {
+            showInPageToast("Belum ada data statistik sesi inject.", "warning");
+            showInPagePasteModal();
+            return;
+        }
+
+        const totalScanned = summary.totalScanned || 0;
+        const totalFilled = summary.totalFilled || 0;
+        const fillPercent = summary.fillPercent || 0;
+        const counts = summary.counts || { autoValid: 0, manualOverride: 0, skippedFailed: 0, alreadyFilled: 0 };
+        const skippedItems = Array.isArray(summary.skippedItems) ? summary.skippedItems : [];
+        const tb = summary.typeBreakdown || {};
+
+        const breakdownParts = [];
+        if (tb.single?.total) breakdownParts.push(`Pilgan ${tb.single.filled}/${tb.single.total}`);
+        if (tb.true_false?.total) breakdownParts.push(`B/S ${tb.true_false.filled}/${tb.true_false.total}`);
+        if (tb.multi?.total) breakdownParts.push(`Multi ${tb.multi.filled}/${tb.multi.total}`);
+        if (tb.matching?.total) {
+            breakdownParts.push(`Matching ${tb.matching.filled}/${tb.matching.total} (${tb.matching.subFilled || 0}/${tb.matching.subTotal || 0} sub)`);
+        }
+        if (tb.essay?.total) breakdownParts.push(`Isian ${tb.essay.filled}/${tb.essay.total}`);
+        const breakdownStr = breakdownParts.length > 0 ? breakdownParts.join(' • ') : '-';
+
+        const domVerifText = summary.domVerifiedTotal > 0
+            ? `DOM Terverifikasi: ${summary.domVerifiedPassed}/${summary.domVerifiedTotal} tersimpan`
+            : 'Tidak ada mutasi baru (0/0)';
+
+        const skippedBlockHtml = skippedItems.length > 0 ? `
+            <div class="lms-skip-panel">
+                <div class="lms-scrape-alert pink" style="margin-bottom:6px !important;">
+                    ${LMS_ICONS.alertTriangle(15)}
+                    <span>Terdapat ${skippedItems.length} item berstatus Di-skip / Gagal. Klik nomor untuk menuju soal:</span>
+                </div>
+                <div class="lms-skip-chips">
+                    ${skippedItems.map(sk => `
+                        <button type="button" class="lms-skip-chip" data-jump-qno="${escapeHtml(sk.questionNo)}" title="${escapeHtml(sk.reason || 'Klik untuk menuju soal')}">
+                            ${escapeHtml(sk.label)}
+                        </button>
+                    `).join('')}
+                </div>
+                <button type="button" class="lms-btn-mini btn-yellow" id="lms-btn-copy-skipped" style="width:100% !important;">
+                    ${LMS_ICONS.copy(13)}
+                    <span>Salin Daftar Nomor Terlewat</span>
+                </button>
+            </div>
+        ` : `
+            <div class="lms-scrape-alert green" style="margin-bottom:0 !important;">
+                ${LMS_ICONS.checkCircle(16)}
+                <span>Seluruh soal berhasil terisi tanpa ada nomor yang terlewat. Kuis siap di-submit!</span>
+            </div>
+        `;
+
+        const bodyHtml = `
+            <div class="lms-folder-card card-inject">
+                <div class="lms-folder-tab">
+                    ${LMS_ICONS.barChart(11)}
+                    <span>02. INJECTOR — TAHAP 2C</span>
+                </div>
+                <div class="lms-folder-card-body">
+                    <div class="lms-card-header-row">
+                        <div class="lms-card-icon-box">
+                            ${LMS_ICONS.barChart(20)}
+                        </div>
+                        <div class="lms-card-meta-pill">
+                            <span>Ringkasan Sesi</span>
+                            <span class="lms-badge-pill ${skippedItems.length === 0 ? 'green' : 'pink'}">${skippedItems.length === 0 ? 'LENGKAP' : `${skippedItems.length} TERLEWAT`}</span>
+                        </div>
+                    </div>
+                    <h3 class="lms-card-title">Statistik Hasil Inject</h3>
+                    <p class="lms-card-desc">Verifikasi akhir sebelum menekan tombol Finish attempt pada halaman kuis.</p>
+
+                    <!-- Blok 1: KPI Utama & 4 Kotak Status -->
+                    <div class="lms-kpi-banner">
+                        <div class="lms-kpi-top">
+                            <span class="lms-kpi-ratio">${totalFilled} / ${totalScanned} Soal Terisi</span>
+                            <span class="lms-kpi-pct lms-mono">${fillPercent}%</span>
+                        </div>
+                        <div class="lms-kpi-bar-track">
+                            <div class="lms-kpi-bar-fill" style="width:${Math.min(100, Math.max(0, fillPercent))}%;"></div>
+                        </div>
+                    </div>
+
+                    <div class="lms-stat-grid-4">
+                        <div class="lms-stat-box4 valid">
+                            <span class="lms-stat-box4-lbl">Auto-Valid</span>
+                            <span class="lms-stat-num">${counts.autoValid || 0}</span>
+                        </div>
+                        <div class="lms-stat-box4 manual">
+                            <span class="lms-stat-box4-lbl">Koreksi Manual</span>
+                            <span class="lms-stat-num">${counts.manualOverride || 0}</span>
+                        </div>
+                        <div class="lms-stat-box4 skipped">
+                            <span class="lms-stat-box4-lbl">Di-skip / Gagal</span>
+                            <span class="lms-stat-num">${counts.skippedFailed || 0}</span>
+                        </div>
+                        <div class="lms-stat-box4 already">
+                            <span class="lms-stat-box4-lbl">Sudah Terisi</span>
+                            <span class="lms-stat-num">${counts.alreadyFilled || 0}</span>
+                        </div>
+                    </div>
+
+                    <!-- Blok 2: Ringkasan Teknis -->
+                    <div class="lms-tech-box">
+                        <div class="lms-tech-row">
+                            <span>Rata-rata Confidence</span>
+                            <span class="lms-tech-val">${summary.avgConfidence || 0}%</span>
+                        </div>
+                        <div class="lms-tech-row">
+                            <span>Post-Inject Verification</span>
+                            <span class="lms-tech-val">${escapeHtml(domVerifText)}</span>
+                        </div>
+                        <div class="lms-tech-row">
+                            <span>Tipe Soal</span>
+                            <span class="lms-tech-val">${escapeHtml(breakdownStr)}</span>
+                        </div>
+                        <div class="lms-tech-row">
+                            <span>Durasi Total Sesi</span>
+                            <span class="lms-tech-val">${escapeHtml(summary.durationText || '0.0 dtk')}</span>
+                        </div>
+                    </div>
+
+                    <!-- Blok 3: Daftar Soal Terlewat / Banner Siap Submit -->
+                    ${skippedBlockHtml}
+                </div>
+            </div>
+        `;
+
+        const footerHtml = `
+            <div class="lms-btn-group-row" style="margin-top:0 !important;">
+                <button type="button" class="lms-neo-btn btn-white" id="lms-btn-reset-session" style="flex:0.75 !important;">
+                    ${LMS_ICONS.refresh(13)}
+                    <span>Reset Sesi</span>
+                </button>
+                <button type="button" class="lms-neo-btn btn-green" id="lms-btn-highlight-finish" style="flex:1.25 !important;">
+                    ${LMS_ICONS.flag(14)}
+                    <span>Tutup &amp; Sorot Tombol Finish</span>
+                </button>
+            </div>
+        `;
+
+        const overlay = document.createElement('div');
+        overlay.id = 'lms-solver-modal-overlay';
+        overlay.innerHTML = buildInPageModalShell('inject', bodyHtml, footerHtml, true);
+        document.body.appendChild(overlay);
+        attachModalNavHandlers(overlay);
+
+        overlay.querySelectorAll('[data-jump-qno]').forEach(chip => {
+            chip.onclick = () => {
+                const qNo = chip.getAttribute('data-jump-qno');
+                navigateToQuestionNumber(qNo);
+            };
+        });
+
+        const btnCopySkip = overlay.querySelector('#lms-btn-copy-skipped');
+        if (btnCopySkip) {
+            btnCopySkip.onclick = async () => {
+                const textList = skippedItems.map(s => s.label).join(', ');
+                const ok = await copyToClipboard(textList);
+                if (ok) showInPageToast(`Daftar nomor terlewat disalin: ${textList}`);
+            };
+        }
+
+        const btnReset = overlay.querySelector('#lms-btn-reset-session');
+        if (btnReset) {
+            btnReset.onclick = () => {
+                resetInjectSessionStorage(() => {
+                    showInPageToast("Sesi inject berhasil direset!");
+                    showInPagePasteModal();
+                });
+            };
+        }
+
+        const btnHighlightFinish = overlay.querySelector('#lms-btn-highlight-finish');
+        if (btnHighlightFinish) {
+            btnHighlightFinish.onclick = () => {
+                closeInPageModals();
+                const finishBtn = findFinishAttemptButton();
+                if (finishBtn) {
+                    finishBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    finishBtn.classList.add('lms-solver-finish-highlight');
+                    triggerClickFx(finishBtn, '#4ADE80');
+                    showInPageToast("Silakan klik tombol Finish attempt yang disorot.");
+                    setTimeout(() => finishBtn.classList.remove('lms-solver-finish-highlight'), 6500);
+                } else {
+                    showInPageToast("Tombol Finish attempt berada di halaman terakhir kuis.", "warning");
+                }
+            };
+        }
+    };
+
+    if (summaryInput) {
+        renderStats(summaryInput);
+    } else {
+        chrome.storage.local.get(['lastInjectSummary'], (d) => {
+            renderStats(d.lastInjectSummary || null);
+        });
+    }
 }
 
 // ========================================================
@@ -3044,7 +4551,7 @@ function toggleFloatingMenu() {
     }
 
     ensureInjectedStyles();
-    chrome.storage.local.get(['scrapeResult', 'scrapeStructuredData', 'savedAnswers', 'lastReviewResult'], (data) => {
+    chrome.storage.local.get(['scrapeResult', 'scrapeStructuredData', 'savedAnswers', 'lastReviewResult', 'lastInjectSummary'], (data) => {
         const menu = document.createElement('div');
         menu.id = 'lms-solver-floating-menu';
         const isAttempt = window.location.href.includes('attempt.php');
@@ -3078,9 +4585,18 @@ function toggleFloatingMenu() {
         html += `
             <button class="lms-floating-menu-item" id="lms-fmenu-paste-answer">
                 <span class="lms-fmenu-icon purple">${LMS_ICONS.cpu(13)}</span>
-                <span>2. Auto-Fill / Paste Jawaban</span>
+                <span>2. Verifikasi &amp; Inject Jawaban</span>
             </button>
         `;
+
+        if (data.lastInjectSummary) {
+            html += `
+                <button class="lms-floating-menu-item" id="lms-fmenu-inject-stats">
+                    <span class="lms-fmenu-icon yellow">${LMS_ICONS.barChart(13)}</span>
+                    <span>Statistik Hasil Inject</span>
+                </button>
+            `;
+        }
 
         html += `
             <button class="lms-floating-menu-item" id="lms-fmenu-scrape-review">
@@ -3115,6 +4631,14 @@ function toggleFloatingMenu() {
             btnPaste.onclick = () => {
                 menu.remove();
                 showInPagePasteModal();
+            };
+        }
+
+        const btnInjectStats = menu.querySelector('#lms-fmenu-inject-stats');
+        if (btnInjectStats && data.lastInjectSummary) {
+            btnInjectStats.onclick = () => {
+                menu.remove();
+                showInPageInjectStatsModal(data.lastInjectSummary);
             };
         }
 
@@ -3172,11 +4696,31 @@ if (!window.__LMS_SOLVER_LISTENER_REGISTERED__) {
             sendResponse({ success: true, status: "started" });
         });
         return true;
-    } else if (request.action === "inject") {
-        chrome.storage.local.remove('consumedEntryIndexes', () => {
-            autoFillAndNext();
+    } else if (request.action === "inject" || request.action === "OPEN_VERIFICATION_STEP") {
+        chrome.storage.local.get(['savedAnswers'], (data) => {
+            const ans = request.answersText || data.savedAnswers || "";
+            if (ans && window.location.href.includes('attempt.php')) {
+                showInPageVerificationModal(ans);
+                sendResponse({ success: true, status: "verification_opened" });
+            } else {
+                showInPagePasteModal();
+                sendResponse({ success: true, status: "paste_opened" });
+            }
         });
-        sendResponse({ success: true, status: "injecting" });
+        return true;
+    } else if (request.action === "OPEN_INJECT_STATS_MODAL") {
+        showInPageInjectStatsModal(request.summary || null);
+        sendResponse({ success: true });
+        return true;
+    } else if (request.action === "RESET_INJECT_SESSION") {
+        resetInjectSessionStorage(() => {
+            closeInPageModals();
+            sendResponse({ success: true });
+        });
+        return true;
+    } else if (request.action === "JUMP_TO_QUESTION") {
+        if (request.questionNo) navigateToQuestionNumber(request.questionNo);
+        sendResponse({ success: true });
         return true;
     } else if (request.action === "cancel_operation") {
         let result = abortCurrentOperation();
@@ -3225,15 +4769,28 @@ if (!window.__LMS_SOLVER_LISTENER_REGISTERED__) {
 if (!window.__LMS_SOLVER_INIT_REGISTERED__) {
     window.__LMS_SOLVER_INIT_REGISTERED__ = true;
     const runAutoResumeCheck = () => {
-        chrome.storage.local.get(['isAutoScraping', 'isAutoFilling', 'savedAnswers'], (data) => {
+        chrome.storage.local.get(['isAutoScraping', 'isAutoFilling', 'savedAnswers', 'skipAlreadyAnswered', 'verificationDecisions', 'injectSessionStats'], (data) => {
+            if (window.location.href.includes('attempt.php') && data.injectSessionStats) {
+                const currentQuizUrlBase = window.location.href.split('?')[0] + (window.location.search.match(/attempt=\d+/) ? `?${window.location.search.match(/attempt=\d+/)[0]}` : '');
+                if (!data.injectSessionStats.quizUrlBase || data.injectSessionStats.quizUrlBase === currentQuizUrlBase) {
+                    ensureInjectedStyles();
+                    applyQuizNavColors(data.injectSessionStats);
+                }
+            }
+
             if (data.isAutoScraping && window.location.href.includes('attempt.php')) {
                 registerTimer(() => {
                     performScrapeStep();
                 }, 900);
             } else if (data.isAutoFilling && data.savedAnswers && window.location.href.includes('attempt.php')) {
                 registerTimer(() => {
-                    autoFillAndNext();
-                }, 750);
+                    const skipFilled = data.skipAlreadyAnswered !== false;
+                    const localPlan = applyVerificationDecisionsToPlan(
+                        buildVerificationPlan(data.savedAnswers),
+                        data.verificationDecisions || null
+                    );
+                    executeVerifiedPlan(localPlan, { skipAlreadyAnswered: skipFilled });
+                }, 650);
             }
         });
     };
@@ -3382,27 +4939,29 @@ async function performScrapeStep() {
                 let normalRuleText = "";
                 if (anyWithLetters && !anyWithoutLetters) {
                     normalRuleText =
-                        "1. Soal Pilihan Ganda (memiliki huruf opsi a/b/c/d/e): Tulis dengan format `Nomor. HurufOpsi. TeksJawaban` atau `Nomor. HurufOpsi`\n" +
-                        "(Sertakan huruf opsi a/b/c/d/e sesuai soal agar akurasi 100%. Contoh: `1. a. Event-based coordination` atau `2. c. Shared data space`).\n";
+                        "1. Soal Pilihan Ganda (memiliki huruf opsi a/b/c/d/e): WAJIB tulis persis `Nomor. HurufOpsi. TeksJawabanPersis`\n" +
+                        "(Pastikan huruf opsi DAN teks jawaban persis sama dengan teks opsi di soal! Contoh: `1. a. Event-based coordination` atau `2. c. Shared data space`).\n";
                 } else if (!anyWithLetters && anyWithoutLetters) {
                     normalRuleText =
-                        "1. Soal Pilihan Ganda / True-False (tanpa huruf opsi a/b/c/d): Tulis LANGSUNG teks jawabannya TANPA menambahkan huruf a/b/c/d sendiri!\n" +
-                        "Format: `Nomor. TeksJawaban` (Contoh: `1. False` atau `2. True` atau `3. Event-based coordination`).\n";
+                        "1. Soal Pilihan Ganda / True-False (tanpa huruf opsi a/b/c/d): Tulis LANGSUNG teks jawabannya persis sesuai opsi TANPA menambahkan huruf a/b/c/d sendiri!\n" +
+                        "Format: `Nomor. TeksJawabanPersis` (Contoh: `1. False` atau `2. True` atau `3. Event-based coordination`).\n";
                 } else {
                     normalRuleText =
                         "1. Soal Biasa (Pilihan Ganda / True-False):\n" +
-                        "   - Jika opsi di soal ADA huruf opsi (a/b/c/d/e): Tulis dengan format `Nomor. HurufOpsi. TeksJawaban` (Contoh: `1. a. Event-based coordination`).\n" +
-                        "   - Jika opsi di soal TIDAK ADA huruf opsi (hanya teks langsung seperti True/False): Tulis LANGSUNG teks jawabannya TANPA menambahkan huruf a/b/c/d sendiri! Format: `Nomor. TeksJawaban` (Contoh: `8. False` atau `9. True`).\n";
+                        "   - Jika opsi di soal ADA huruf opsi (a/b/c/d/e): WAJIB tulis `Nomor. HurufOpsi. TeksJawabanPersis` (Contoh: `1. a. Event-based coordination`). Pastikan huruf opsi dan teksnya tidak tertukar!\n" +
+                        "   - Jika opsi di soal TIDAK ADA huruf opsi (seperti True/False): Tulis LANGSUNG teks jawabannya TANPA menambahkan huruf a/b/c/d sendiri! Format: `Nomor. TeksJawabanPersis` (Contoh: `8. False` atau `9. True`).\n";
                 }
 
-                let finalPromptHeader = "Tolong jawab kuis ini. Berikan jawaban akhirnya saja tanpa penjelasan.\n\n" +
-                    "ATURAN FORMAT JAWABAN:\n\n" +
+                let finalPromptHeader = "Tolong jawab kuis ini dengan teliti. Berikan HANYA daftar jawaban akhirnya saja tanpa kalimat pembuka, tanpa penjelasan, dan tanpa format bold/markdown.\n\n" +
+                    "ATURAN BAKU FORMAT JAWABAN (WAJIB DIIKUTI 100%):\n\n" +
                     normalRuleText +
-                    "2. Soal Pilih Lebih Dari Satu (Checkbox): Pisahkan tiap jawaban benar dengan tanda pipa (`|`). Sertakan huruf opsi hanya jika di soal terdapat huruf opsi (Contoh: `4. a. Opsi 1 | c. Opsi 3` atau `4. Opsi 1 | Opsi 3`).\n" +
-                    "3. Soal Menjodohkan / Beranak: Tuliskan setiap pasangan sub-soal dalam satu baris dengan nomor soal utamanya, pisahkan masing-masing sub-soal dengan tanda pipa (`|`).\n" +
-                    "Format: `Nomor. a. Sub-soal A: Opsi Jawaban | b. Sub-soal B: Opsi Jawaban | dst...`\n" +
-                    "4. Soal Isian Singkat: Tulis langsung `Nomor. Jawaban` (contoh: `5. SDD`).\n\n" +
-                    "PENTING: Jangan membuat nomor urut baru untuk sub-soal! Nomor soal kuis berikutnya harus tetap melanjutkan urutan nomor aslinya (misal: setelah Soal 2 beranak, lanjut ke Soal 3).\n\n";
+                    "2. Soal Pilih Lebih Dari Satu (Checkbox): Pisahkan setiap jawaban benar dengan tanda pipa (` | `). Sertakan huruf opsi hanya jika di soal terdapat huruf opsi (Contoh: `4. a. Opsi 1 | c. Opsi 3` atau `4. Opsi 1 | Opsi 3`).\n" +
+                    "3. Soal Menjodohkan / Beranak (Matching): WAJIB tuliskan seluruh pasangan sub-soal dalam SATU baris di bawah nomor soal utamanya, dipisahkan tanda pipa (` | `), dan WAJIB sertakan huruf sub-soal (`a.`, `b.`, `c.`) beserta teks sub-soal persis diikuti titik dua (`:`) dan teks pilihan dropdown persis.\n" +
+                    "Format Wajib Matching: `Nomor. a. Teks Sub-soal A: Teks Pilihan Dropdown | b. Teks Sub-soal B: Teks Pilihan Dropdown | dst...`\n" +
+                    "4. Soal Isian Singkat / Angka: Tulis langsung `Nomor. Jawaban` (contoh: `5. SDD`).\n\n" +
+                    "LARANGAN KERAS:\n" +
+                    "- JANGAN membuat nomor urut baru untuk sub-soal matching! Nomor soal berikutnya wajib mengikuti nomor asli di kuis.\n" +
+                    "- JANGAN melewatkan nomor soal dan JANGAN mengubah kata negasi (seperti tidak/bukan/kecuali) atau angka pada teks opsi.\n\n";
 
                 let finalResult = finalPromptHeader + currentText;
                 let hasAnyImages = currentData.some(q => q.images && q.images.some(img => img.base64));
@@ -3484,7 +5043,11 @@ async function scrapeCurrentPage() {
         let isShortAnswer = q.classList.contains('shortanswer') || q.classList.contains('numerical') || (textInput !== null && !isMatchQuestion && !q.querySelector('input[type="radio"], input[type="checkbox"]'));
 
         let optionsList = [];
+        let structuredOptions = [];
+        let subQuestions = [];
+        let dropdownOptions = [];
         let hasOptionLetters = false;
+        let isMultiCheckbox = false;
 
         if (isMatchQuestion && matchRows.length > 0) {
             let qHeader = `Soal ${qNum} (Tipe Menjodohkan / Sub-soal):\n${qText}`;
@@ -3500,12 +5063,13 @@ async function scrapeCurrentPage() {
                 let subLine = `${letter}. ${subText}`;
                 output += `${subLine}\n`;
                 optionsList.push(subLine);
+                subQuestions.push({ subIndex: idx, subLetter: letter, subLabel: subText });
 
                 let select = row.querySelector('select');
                 if (select) {
                     Array.from(select.options).forEach(opt => {
                         let optText = opt.text.trim();
-                        if (optText && opt.value !== "0" && !optText.toLowerCase().startsWith('choose')) {
+                        if (optText && opt.value !== "0" && !optText.toLowerCase().startsWith('choose') && !optText.toLowerCase().startsWith('pilih')) {
                             uniqueOptions.add(optText);
                         }
                     });
@@ -3517,6 +5081,7 @@ async function scrapeCurrentPage() {
                 uniqueOptions.forEach(opt => {
                     output += `- ${opt}\n`;
                     optionsList.push(`Dropdown: ${opt}`);
+                    dropdownOptions.push(opt);
                 });
             }
             output += "\n";
@@ -3530,7 +5095,7 @@ async function scrapeCurrentPage() {
             optionsList.push("[Isian Singkat / Short Answer]");
         } else {
             // Tipe Soal Normal (Pilihan Ganda / Checkbox / True-False)
-            let isMultiCheckbox = q.querySelectorAll('.answer input[type="checkbox"]').length > 0;
+            isMultiCheckbox = q.querySelectorAll('.answer input[type="checkbox"]').length > 0;
             let qHeader = isMultiCheckbox
                 ? `Soal ${qNum} (Tipe Pilih Lebih Dari Satu / Checkbox): ${qText}`
                 : `Soal ${qNum}: ${qText}`;
@@ -3553,6 +5118,11 @@ async function scrapeCurrentPage() {
                 if (seenOpts.has(dedupKey)) return;
                 seenOpts.add(dedupKey);
 
+                structuredOptions.push({
+                    letter: extracted.letter ? extracted.letter.toUpperCase() : "",
+                    text: optText
+                });
+
                 if (extracted.letter) {
                     hasOptionLetters = true;
                     let displayLetter = extracted.letter.toLowerCase();
@@ -3572,8 +5142,12 @@ async function scrapeCurrentPage() {
             text: qText,
             images: images,
             options: optionsList,
+            structuredOptions: structuredOptions,
+            subQuestions: subQuestions,
+            dropdownOptions: dropdownOptions,
             isMatch: isMatchQuestion,
             isShortAnswer: isShortAnswer,
+            isCheckbox: isMultiCheckbox,
             hasOptionLetters: hasOptionLetters
         });
     }
@@ -3586,91 +5160,9 @@ async function scrapeCurrentPage() {
 
 
 // ========================================================
-// 5. HELPER PENGOLAHAN STRING & PARSER JAWABAN
+// 5. EKSTRAKSI OPSI DOM & DRY-RUN VERIFICATION PLANNER
+//    (Algoritma parser & text-first matcher berada di matcher.js)
 // ========================================================
-// 5. HELPER PENGOLAHAN STRING & PARSER JAWABAN (EXACT & CASE-SENSITIVE)
-// ========================================================
-// Hapus format Markdown dari output AI (**bold**, __italic__, `code`, heading ###)
-function stripMarkdownFormatting(str) {
-    if (!str) return "";
-    return str
-        .replace(/\u00A0/g, ' ')
-        .replace(/^#{1,6}\s+/gm, '')
-        .replace(/\*\*([^*]+)\*\*/g, '$1')
-        .replace(/__([^_]+)__/g, '$1')
-        .replace(/`([^`]+)`/g, '$1')
-        .replace(/^\s*[-*•]\s+/, '')
-        .trim();
-}
-
-function cleanCompareStr(str) {
-    if (!str) return "";
-    return stripMarkdownFormatting(str)
-        .replace(/["'“”‘’]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase();
-}
-
-// Normalisasi teks dengan menjaga HURUF BESAR/KECIL (CASE-SENSITIVE) dan bersih dari prefix nomor/huruf
-function normalizeExactStr(str) {
-    if (!str) return "";
-    return str
-        .replace(/\u00A0/g, ' ')                // Ganti non-breaking space
-        .replace(/^[a-zA-Z0-9]+[.)]\s*/, '')   // Hapus awalan opsi misal "A. ", "a) ", "1. ", "10. "
-        .replace(/\s+/g, ' ')                   // Satukan spasi berlebih
-        .replace(/\.+$/, '')                   // Hapus titik di akhir jika ada
-        .trim();                               // Pertahankan CASE asli (JANGAN toLowerCase)
-}
-
-function escapeRegExp(string) {
-    return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-// Helper untuk format abjad sub-soal (0 -> 'a', 1 -> 'b', 2 -> 'c', ...)
-function getLetterLabel(idx) {
-    if (idx < 26) {
-        return String.fromCharCode(97 + idx);
-    }
-    let label = "";
-    while (idx >= 0) {
-        label = String.fromCharCode(97 + (idx % 26)) + label;
-        idx = Math.floor(idx / 26) - 1;
-    }
-    return label;
-}
-
-// Helper untuk memecah sub-bagian soal beranak yang dipisahkan pipa (|)
-function parsePipeSubPart(part) {
-    let p = part.trim();
-    let letter = "";
-    // Cocokkan pola awalan abjad seperti "a. ", "a) ", "(a) ", "[a] "
-    let lMatch = p.match(/^\[?\(?([a-zA-Z0-9]+)\)?[.)\]]\s*(.*)$/);
-    let rest = p;
-    if (lMatch) {
-        letter = lMatch[1].toLowerCase();
-        rest = lMatch[2].trim();
-    }
-
-    // Pemisah pasangan: ":", "->", "=>", "=", "—", "–"
-    let sepMatch = rest.match(/^(.+?)\s*(?::|->|=>|=|—|–)\s*(.+)$/);
-    let rawSubName = "";
-    let rawTarget = rest;
-    if (sepMatch && sepMatch[1].length < 120) {
-        rawSubName = sepMatch[1].trim();
-        rawTarget = sepMatch[2].trim();
-    }
-
-    return {
-        original: p,
-        letter: letter,
-        rawSubName: rawSubName,
-        subName: cleanCompareStr(rawSubName),
-        rawTarget: rawTarget,
-        target: cleanCompareStr(rawTarget),
-        consumed: false
-    };
-}
 
 // Ekstraksi data lengkap tiap node opsi (radio/checkbox)
 function extractOptionData(optNode) {
@@ -3715,891 +5207,1434 @@ function extractOptionData(optNode) {
     };
 }
 
-// Algoritma Jarak Levenshtein untuk mengukur selisih typo/variasi string
-function levenshteinDistance(s1, s2) {
-    const m = s1.length, n = s2.length;
-    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-    for (let i = 0; i <= m; i++) dp[i][0] = i;
-    for (let j = 0; j <= n; j++) dp[0][j] = j;
-    for (let i = 1; i <= m; i++) {
-        for (let j = 1; j <= n; j++) {
-            const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
-            dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
-        }
-    }
-    return dp[m][n];
+function clearVerificationPreviewHighlights() {
+    document.querySelectorAll('.lms-solver-preview-valid, .lms-solver-preview-review, .lms-solver-preview-focus').forEach(el => {
+        el.classList.remove('lms-solver-preview-valid', 'lms-solver-preview-review', 'lms-solver-preview-focus');
+    });
 }
 
-// Menghitung kemiripan teks tingkat lanjut (Exact Match, Substring Containment, Word-Jaccard, dan Levenshtein)
-function computeRefinedSimilarity(rawStr1, rawStr2) {
-    if (!rawStr1 || !rawStr2) return 0;
-    const s1 = cleanCompareStr(rawStr1);
-    const s2 = cleanCompareStr(rawStr2);
-    if (s1 === s2) return 1.0;
+function applyVerificationPreviewHighlights(plan) {
+    clearVerificationPreviewHighlights();
+    if (!Array.isArray(plan)) return;
 
-    // Sinonim True/False (EN <-> ID)
-    const trueSet = new Set(['true', 'benar', 'ya', 'yes', 't', 'b']);
-    const falseSet = new Set(['false', 'salah', 'tidak', 'no', 'f', 's']);
-    if ((trueSet.has(s1) && trueSet.has(s2)) || (falseSet.has(s1) && falseSet.has(s2))) {
-        return 1.0;
-    }
-
-    // Substring containment boost (misal: "Shared data space (misalnya tuple space)" mengandung "Shared data space")
-    if (s1.length >= 4 && s2.length >= 4) {
-        if (s1.includes(s2)) {
-            return Math.max(0.78, Math.min(0.96, (s2.length / s1.length) * 1.15));
+    plan.forEach(item => {
+        if (!item) return;
+        if (item.type === 'single' || item.type === 'true_false' || item.type === 'multi') {
+            (item.selectedOptions || []).forEach(sel => {
+                if (!sel || !sel.node || !sel.node.classList) return;
+                if (item.checked && (item.status === 'VALID' || item.isManualOverride)) {
+                    sel.node.classList.add('lms-solver-preview-valid');
+                } else if (item.status === 'NEEDS_REVIEW') {
+                    sel.node.classList.add('lms-solver-preview-review');
+                }
+            });
+        } else if (item.type === 'matching' && Array.isArray(item.subItems)) {
+            item.subItems.forEach(sub => {
+                if (!sub || !sub.rowEl || !sub.rowEl.classList) return;
+                if (sub.checked && (sub.status === 'VALID' || sub.isManualOverride)) {
+                    sub.rowEl.classList.add('lms-solver-preview-valid');
+                } else if (sub.status === 'NEEDS_REVIEW') {
+                    sub.rowEl.classList.add('lms-solver-preview-review');
+                }
+            });
+        } else if (item.type === 'essay' && item.inputEl && item.inputEl.classList) {
+            if (item.checked && (item.status === 'VALID' || item.isManualOverride)) {
+                item.inputEl.classList.add('lms-solver-preview-valid');
+            } else if (item.status === 'NEEDS_REVIEW') {
+                item.inputEl.classList.add('lms-solver-preview-review');
+            }
         }
-        if (s2.includes(s1)) {
-            return Math.max(0.78, Math.min(0.96, (s1.length / s2.length) * 1.15));
-        }
-    }
-
-    const maxLen = Math.max(s1.length, s2.length);
-    const levSim = maxLen === 0 ? 1 : 1 - (levenshteinDistance(s1, s2) / maxLen);
-
-    // Word-level Jaccard similarity
-    const w1 = s1.split(/[\s,.-]+/).filter(Boolean);
-    const w2 = s2.split(/[\s,.-]+/).filter(Boolean);
-    const set2 = new Set(w2);
-    const intersection = w1.filter(x => set2.has(x)).length;
-    const union = new Set([...w1, ...w2]).size;
-    const jaccard = union === 0 ? 0 : intersection / union;
-
-    if (w1.length > 1 && w2.length > 1) {
-        // Frasa multi-kata: utamakan kecocokan token agar tidak tertipu kesamaan kata generik di akhir
-        return (jaccard * 0.7) + (levSim * 0.3);
-    }
-
-    return Math.max(levSim, jaccard);
+    });
 }
 
-// Parser target baris jawaban untuk membedakan huruf opsi (a/b/c/d/e) dan teks jawaban
-function parseEntryTarget(contentStr) {
-    let clean = stripMarkdownFormatting(contentStr || "").replace(/^[-*•\s]+/, '').trim();
-    let letter = null;
-    let text = clean;
+// 2.1 FASE DRY-RUN (TANPA MUTASI DOM JAWABAN KUIS)
+function buildVerificationPlan(answersText) {
+    const unified = parseAnswersUnified(answersText || "");
+    const questionElements = Array.from(document.querySelectorAll('.que'));
+    const plan = [];
 
-    // Pola format: "a. ...", "a) ...", "(a) ...", "[a] ..."
-    let lm = clean.match(/^\[?\(?([a-zA-Z0-9])\)?[.)\]]\s*(.*)$/);
-    if (lm) {
-        letter = lm[1].toUpperCase();
-        text = lm[2].trim();
-    } else {
-        // Pola jika baris hanya berisi huruf/angka opsi saja (misal "A", "a.", "(c)")
-        let singleMatch = clean.match(/^\[?\(?([a-zA-Z0-9])\)?[.)\]]?$/);
-        if (singleMatch) {
-            letter = singleMatch[1].toUpperCase();
-            text = "";
+    questionElements.forEach((q, qIdx) => {
+        const questionNo = q.querySelector('.qno')?.innerText.trim()
+            || q.querySelector('h3.no')?.innerText.replace(/Question|Soal/i, '').trim()
+            || String(qIdx + 1);
+
+        const qEntry = unified.byQuestionNo[questionNo] || null;
+
+        // 1. Deteksi tipe soal secara presisi
+        const matchRows = Array.from(q.querySelectorAll('table.answer tbody tr, table.answer tr, .ablock table tr'))
+            .filter(r => r.querySelector('select') !== null);
+        const isMatching = q.classList.contains('match') || matchRows.length > 0;
+
+        let rawOptNodes = Array.from(q.querySelectorAll('.answer .r0, .answer .r1'));
+        if (rawOptNodes.length === 0) {
+            rawOptNodes = Array.from(q.querySelectorAll('.answer > div, .answer fieldset > div'));
         }
-    }
 
-    return {
-        targetLetter: letter,
-        targetText: text,
-        raw: contentStr
-    };
+        const seenInputs = new Set();
+        const extractedOptions = [];
+        if (!isMatching) {
+            rawOptNodes.forEach(node => {
+                const ext = extractOptionData(node);
+                if (ext.radioBtn && !seenInputs.has(ext.radioBtn)) {
+                    seenInputs.add(ext.radioBtn);
+                    extractedOptions.push(ext);
+                }
+            });
+        }
+
+        const textInputEl = !isMatching && extractedOptions.length === 0
+            ? q.querySelector('.answer input[type="text"], .answer input[type="number"], .answer textarea, .ablock input[type="text"], .ablock textarea, input[type="text"].form-control, .answer input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"])')
+            : null;
+
+        // KASUS TIPE 4: MATCHING (SOAL BERANAK / DROPDOWN)
+        if (isMatching && matchRows.length > 0) {
+            const subRowsMeta = matchRows.map((row, rIdx) => {
+                const selectEl = row.querySelector('select');
+                const subLabel = row.querySelector('td.text')?.innerText.trim() || `Sub-soal ${rIdx + 1}`;
+                const validOptions = selectEl
+                    ? Array.from(selectEl.options)
+                        .filter(o => o.value !== "0" && !cleanCompareStr(o.text).startsWith('choose') && !cleanCompareStr(o.text).startsWith('pilih'))
+                        .map(o => ({ value: o.value, text: o.text.trim(), optionEl: o }))
+                    : [];
+                const subAlreadyAnswered = Boolean(selectEl && selectEl.value && selectEl.value !== "0");
+
+                return {
+                    subIndex: rIdx,
+                    subLetter: getLetterLabel(rIdx),
+                    subLabel,
+                    rowEl: row,
+                    selectEl,
+                    availableOptions: validOptions,
+                    alreadyAnswered: subAlreadyAnswered
+                };
+            });
+
+            const resolvedTargets = resolveMatchingSubTargets(qEntry, subRowsMeta);
+            const subItems = resolvedTargets.map(sub => {
+                if (!qEntry) {
+                    return {
+                        subIndex: sub.subIndex,
+                        subLetter: sub.subLetter,
+                        subLabel: sub.subLabel,
+                        aiRawText: "",
+                        matchedOption: null,
+                        availableOptions: sub.availableOptions,
+                        rowEl: sub.rowEl,
+                        selectEl: sub.selectEl,
+                        alreadyAnswered: sub.alreadyAnswered,
+                        status: "FAILED",
+                        checked: false,
+                        score: 0,
+                        delta: 0,
+                        reason: "Nomor soal tidak ditemukan pada input jawaban AI.",
+                        isManualOverride: false
+                    };
+                }
+
+                const dropMatch = matchDropdownOption(sub.availableOptions, sub.targetText);
+                let finalSubStatus = dropMatch.status;
+                let finalSubReason = sub.targetText ? dropMatch.reason : (sub.subMatchReason || dropMatch.reason);
+
+                if (sub.ambiguousSubMatch && finalSubStatus === "VALID") {
+                    finalSubStatus = "NEEDS_REVIEW";
+                    finalSubReason = sub.subMatchReason || "Label sub-soal ambigu, harap periksa.";
+                }
+
+                return {
+                    subIndex: sub.subIndex,
+                    subLetter: sub.subLetter,
+                    subLabel: sub.subLabel,
+                    aiRawText: sub.aiRawText || "",
+                    matchedOption: dropMatch.matchedOption,
+                    availableOptions: sub.availableOptions,
+                    rowEl: sub.rowEl,
+                    selectEl: sub.selectEl,
+                    alreadyAnswered: sub.alreadyAnswered,
+                    status: finalSubStatus,
+                    checked: finalSubStatus === "VALID",
+                    score: dropMatch.score,
+                    delta: dropMatch.delta,
+                    reason: finalSubReason,
+                    isManualOverride: false
+                };
+            });
+
+            const allSubValid = subItems.length > 0 && subItems.every(s => s.status === "VALID");
+            const allSubFailed = subItems.length > 0 && subItems.every(s => s.status === "FAILED");
+            const parentStatus = !qEntry ? "FAILED" : (allSubValid ? "VALID" : (allSubFailed ? "FAILED" : "NEEDS_REVIEW"));
+            const avgSubScore = subItems.length > 0
+                ? Math.round(subItems.reduce((acc, s) => acc + (s.score || 0), 0) / subItems.length)
+                : 0;
+            const minDelta = subItems.length > 0
+                ? Math.min(...subItems.map(s => typeof s.delta === 'number' ? s.delta : 0))
+                : 0;
+
+            plan.push({
+                questionNo,
+                type: "matching",
+                questionEl: q,
+                alreadyAnswered: subItems.length > 0 && subItems.every(s => s.alreadyAnswered),
+                status: parentStatus,
+                checked: parentStatus === "VALID",
+                isManualOverride: false,
+                score: avgSubScore,
+                delta: minDelta,
+                reason: !qEntry
+                    ? "Nomor soal tidak ditemukan pada input jawaban AI."
+                    : (parentStatus === "VALID" ? "Seluruh pasangan sub-soal cocok." : "Sebagian sub-soal memerlukan pemeriksaan manual."),
+                aiRawTarget: qEntry ? qEntry.rawContent : "",
+                selectedOptions: [],
+                availableOptions: [],
+                subItems: subItems,
+                essayText: "",
+                inputEl: null
+            });
+            return;
+        }
+
+        // KASUS TIPE 5: ESSAY / ISIAN SINGKAT / ANGKA
+        if (textInputEl || q.classList.contains('shortanswer') || q.classList.contains('numerical') || q.classList.contains('essay')) {
+            const inputEl = textInputEl || q.querySelector('textarea, input[type="text"], input[type="number"]');
+            const alreadyAnswered = Boolean(inputEl && String(inputEl.value || '').trim().length > 0);
+
+            if (!qEntry) {
+                plan.push({
+                    questionNo,
+                    type: "essay",
+                    questionEl: q,
+                    alreadyAnswered,
+                    status: "FAILED",
+                    checked: false,
+                    isManualOverride: false,
+                    score: 0,
+                    delta: 0,
+                    reason: "Nomor soal tidak ditemukan pada input jawaban AI.",
+                    aiRawTarget: "",
+                    selectedOptions: [],
+                    availableOptions: [],
+                    subItems: [],
+                    essayText: "",
+                    inputEl
+                });
+                return;
+            }
+
+            let cleanedEssay = String(qEntry.singleTarget || qEntry.rawContent || "")
+                .replace(/^(?:jawaban|answer)\s*[:=]\s*/i, '')
+                .trim();
+
+            let status = "FAILED";
+            let score = 0;
+            let reason = "Jawaban isian kosong.";
+
+            if (cleanedEssay.length > 0) {
+                const isNumInput = Boolean(inputEl && (inputEl.type === 'number' || q.classList.contains('numerical')));
+                if (isNumInput && !/\d/.test(cleanedEssay)) {
+                    status = "NEEDS_REVIEW";
+                    score = 50;
+                    reason = "Kolom kuis meminta angka, tetapi jawaban AI tidak mengandung angka.";
+                } else if (inputEl && inputEl.tagName === 'INPUT' && cleanedEssay.length > 180) {
+                    status = "NEEDS_REVIEW";
+                    score = 65;
+                    reason = "Teks jawaban cukup panjang untuk isian singkat, periksa sebelum inject.";
+                } else {
+                    status = "VALID";
+                    score = 100;
+                    reason = "Teks jawaban isian siap diisi.";
+                }
+            }
+
+            plan.push({
+                questionNo,
+                type: "essay",
+                questionEl: q,
+                alreadyAnswered,
+                status,
+                checked: status === "VALID",
+                isManualOverride: false,
+                score,
+                delta: status === "VALID" ? 1 : 0,
+                reason,
+                aiRawTarget: qEntry.rawContent,
+                selectedOptions: [],
+                availableOptions: [],
+                subItems: [],
+                essayText: cleanedEssay,
+                inputEl
+            });
+            return;
+        }
+
+        // KASUS TIPE 1, 2, 3: PILIHAN GANDA / TRUE-FALSE / MULTI CHECKBOX
+        const availableOptions = extractedOptions.map((opt, oIdx) => ({
+            index: oIdx,
+            letter: opt.letter || "",
+            text: opt.cleanedText || opt.rawText || "",
+            rawText: opt.rawText || "",
+            cleanedText: opt.cleanedText || "",
+            node: opt.node,
+            inputEl: opt.radioBtn,
+            radioBtn: opt.radioBtn
+        }));
+
+        const isCheckbox = availableOptions.length > 0 && availableOptions.every(o => o.inputEl && o.inputEl.type === 'checkbox');
+        const isTrueFalse = !isCheckbox && (
+            q.classList.contains('truefalse') ||
+            (availableOptions.length === 2 && availableOptions.every(o => {
+                const low = cleanCompareStr(o.text);
+                return ['true', 'false', 'benar', 'salah'].includes(low);
+            }))
+        );
+        const qType = isCheckbox ? "multi" : (isTrueFalse ? "true_false" : "single");
+        const alreadyAnswered = availableOptions.some(o => Boolean(o.inputEl && o.inputEl.checked));
+
+        if (!qEntry) {
+            plan.push({
+                questionNo,
+                type: qType,
+                questionEl: q,
+                alreadyAnswered,
+                status: "FAILED",
+                checked: false,
+                isManualOverride: false,
+                score: 0,
+                delta: 0,
+                reason: "Nomor soal tidak ditemukan pada input jawaban AI.",
+                aiRawTarget: "",
+                selectedOptions: [],
+                availableOptions,
+                subItems: [],
+                essayText: "",
+                inputEl: null,
+                matchRatioText: qType === "multi" ? "0/0 cocok" : ""
+            });
+            return;
+        }
+
+        if (qType === "multi") {
+            const parts = (qEntry.multiTargets && qEntry.multiTargets.length > 0)
+                ? qEntry.multiTargets
+                : [qEntry.singleTarget || qEntry.rawContent];
+
+            const selectedMap = new Map();
+            let validMatchCount = 0;
+            let minScore = 100;
+            let minDelta = 1;
+            const conflictReasons = [];
+
+            parts.forEach(partStr => {
+                const m = findBestNormalOption(availableOptions, partStr);
+                if (m && m.status !== "FAILED" && m.node) {
+                    if (m.status === "VALID") validMatchCount++;
+                    else if (m.reason) conflictReasons.push(m.reason);
+
+                    minScore = Math.min(minScore, m.matchScore || 0);
+                    minDelta = Math.min(minDelta, typeof m.delta === 'number' ? m.delta : 0);
+
+                    const foundAvail = availableOptions.find(ao => ao.node === m.node);
+                    if (foundAvail) selectedMap.set(foundAvail.index, foundAvail);
+                } else if (m && m.reason) {
+                    conflictReasons.push(m.reason);
+                }
+            });
+
+            const selectedOptions = Array.from(selectedMap.values());
+            let status = "FAILED";
+            let reason = "";
+
+            if (selectedOptions.length === 0) {
+                status = "FAILED";
+                minScore = 0;
+                minDelta = 0;
+                reason = conflictReasons[0] || "Tidak ada opsi checkbox yang cocok dengan jawaban AI.";
+            } else if (validMatchCount === parts.length && selectedOptions.length === parts.length) {
+                status = "VALID";
+                reason = `${selectedOptions.length}/${parts.length} opsi cocok.`;
+            } else {
+                status = "NEEDS_REVIEW";
+                reason = conflictReasons[0] || `Hanya ${selectedOptions.length}/${parts.length} opsi yang cocok — periksa pilihan sebelum inject.`;
+            }
+
+            plan.push({
+                questionNo,
+                type: "multi",
+                questionEl: q,
+                alreadyAnswered,
+                status,
+                checked: status === "VALID",
+                isManualOverride: false,
+                score: minScore,
+                delta: minDelta,
+                reason,
+                aiRawTarget: qEntry.rawContent,
+                selectedOptions,
+                availableOptions,
+                subItems: [],
+                essayText: "",
+                inputEl: null,
+                matchRatioText: `${selectedOptions.length}/${parts.length} cocok`
+            });
+            return;
+        }
+
+        const bestMatch = findBestNormalOption(availableOptions, qEntry.singleTarget || qEntry.rawContent);
+        const matchedAvail = (bestMatch && bestMatch.node)
+            ? availableOptions.find(ao => ao.node === bestMatch.node)
+            : null;
+
+        plan.push({
+            questionNo,
+            type: qType,
+            questionEl: q,
+            alreadyAnswered,
+            status: bestMatch.status,
+            checked: bestMatch.status === "VALID",
+            isManualOverride: false,
+            score: bestMatch.matchScore || 0,
+            delta: typeof bestMatch.delta === 'number' ? bestMatch.delta : 0,
+            reason: bestMatch.reason || "",
+            aiRawTarget: qEntry.rawContent,
+            selectedOptions: matchedAvail ? [matchedAvail] : [],
+            availableOptions,
+            subItems: [],
+            essayText: "",
+            inputEl: matchedAvail ? matchedAvail.inputEl : null
+        });
+    });
+
+    return plan;
 }
 
-// Menghitung bobot skor kecocokan: Huruf Opsi (50%) + Teks Jawaban (50%)
-// Jika opsi di soal LMS tidak memiliki huruf opsi (misal True/False), skor dinilai 100% dari kecocokan teks.
-function calculateOptionMatchScore(parsedTarget, opt) {
-    const hasLetter = Boolean(parsedTarget.targetLetter);
-    const hasText = Boolean(parsedTarget.targetText && parsedTarget.targetText.trim().length > 0);
-    const optHasLetter = Boolean(opt.letter && opt.letter.trim().length > 0);
+// ========================================================
+// 5B. FULL-QUIZ VERIFICATION PLANNER (LINTAS HALAMAN DARI HASIL SCRAPE)
+//     & PEWARNAAN SIDEBAR QUIZ NAVIGATION (#mod_quiz_navblock)
+// ========================================================
+function clearQuizNavColors() {
+    document.querySelectorAll('#mod_quiz_navblock .qnbutton, .qn_buttons .qnbutton').forEach(btn => {
+        btn.classList.remove('lms-qn-valid', 'lms-qn-review', 'lms-qn-failed');
+    });
+}
 
-    let letterScore = 0;
-    let textScore = 0;
-    let finalScore = 0;
+function findQuizNavButtonByNo(questionNo) {
+    const qNoStr = String(questionNo || '').trim();
+    if (!qNoStr) return null;
+    const direct = document.getElementById(`quiznavbutton${qNoStr}`);
+    if (direct) return direct;
+    const navButtons = Array.from(document.querySelectorAll('#mod_quiz_navblock .qnbutton, .qn_buttons .qnbutton'));
+    return navButtons.find(btn => {
+        const clone = btn.cloneNode(true);
+        clone.querySelectorAll('.accesshide, .sr-only, .thispageholder, .trafficlight').forEach(el => el.remove());
+        return clone.innerText.replace(/\D+/g, '').trim() === qNoStr;
+    }) || null;
+}
 
-    if (hasLetter && hasText) {
-        textScore = computeRefinedSimilarity(parsedTarget.targetText, opt.cleanedText);
-        if (optHasLetter) {
-            letterScore = (opt.letter === parsedTarget.targetLetter) ? 1.0 : 0.0;
-            finalScore = (letterScore * 0.50) + (textScore * 0.50);
+function applyQuizNavColors(sessionStats) {
+    clearQuizNavColors();
+    if (!sessionStats || !sessionStats.questions) return;
+
+    Object.values(sessionStats.questions).forEach(rec => {
+        if (!rec || !rec.questionNo) return;
+        const btn = findQuizNavButtonByNo(rec.questionNo);
+        if (!btn) return;
+
+        // Hijau: AUTO_VALID, MANUAL_OVERRIDE, ALREADY_FILLED
+        // Kuning: SKIPPED_FAILED dengan status NEEDS_REVIEW (atau matching parsial)
+        // Merah: SKIPPED_FAILED dengan status FAILED 100%
+        if (rec.navColor === 'valid' || rec.outcome === 'AUTO_VALID' || rec.outcome === 'MANUAL_OVERRIDE' || rec.outcome === 'ALREADY_FILLED') {
+            btn.classList.add('lms-qn-valid');
+        } else if (rec.navColor === 'review') {
+            btn.classList.add('lms-qn-review');
         } else {
-            finalScore = textScore;
+            btn.classList.add('lms-qn-failed');
         }
-    } else if (hasLetter && !hasText) {
-        letterScore = (optHasLetter && opt.letter === parsedTarget.targetLetter) ? 1.0 : 0.0;
-        finalScore = letterScore;
-    } else if (hasText) {
-        textScore = computeRefinedSimilarity(parsedTarget.targetText, opt.cleanedText);
-        finalScore = textScore;
+    });
+}
+
+function buildScrapedQuestionPlanItem(scrapedQ, unified) {
+    const questionNo = String(scrapedQ.num || '').trim();
+    const qEntry = unified.byQuestionNo[questionNo] || null;
+    const navBtn = findQuizNavButtonByNo(questionNo);
+    const alreadyAnswered = Boolean(navBtn && navBtn.classList.contains('answersaved'));
+
+    // 1. Soal Matching dari data hasil scrape
+    if (scrapedQ.isMatch) {
+        let subRows = Array.isArray(scrapedQ.subQuestions) && scrapedQ.subQuestions.length > 0
+            ? scrapedQ.subQuestions
+            : (scrapedQ.options || []).filter(o => !String(o).startsWith('Dropdown:')).map((line, idx) => {
+                const m = String(line).match(/^([a-zA-Z])[.)]\s+(.*)$/);
+                return {
+                    subIndex: idx,
+                    subLetter: m ? m[1].toLowerCase() : getLetterLabel(idx),
+                    subLabel: m ? m[2].trim() : String(line).trim()
+                };
+            });
+
+        let dropOptsRaw = Array.isArray(scrapedQ.dropdownOptions) && scrapedQ.dropdownOptions.length > 0
+            ? scrapedQ.dropdownOptions
+            : (scrapedQ.options || []).filter(o => String(o).startsWith('Dropdown:')).map(o => String(o).replace(/^Dropdown:\s*/i, '').trim());
+
+        const availDropOpts = dropOptsRaw.map((txt, idx) => ({
+            value: `scraped_${idx}_${txt}`,
+            text: txt,
+            optionEl: null
+        }));
+
+        const subMeta = subRows.map((sr, idx) => ({
+            subIndex: sr.subIndex ?? idx,
+            subLetter: sr.subLetter || getLetterLabel(idx),
+            subLabel: sr.subLabel || `Sub-soal ${idx + 1}`,
+            rowEl: null,
+            selectEl: null,
+            availableOptions: availDropOpts,
+            alreadyAnswered: false
+        }));
+
+        const resolvedTargets = resolveMatchingSubTargets(qEntry, subMeta);
+        const subItems = resolvedTargets.map(sub => {
+            if (!qEntry) {
+                return {
+                    ...sub,
+                    aiRawText: "",
+                    matchedOption: null,
+                    status: "FAILED",
+                    checked: false,
+                    score: 0,
+                    delta: 0,
+                    reason: "Nomor soal tidak ditemukan pada input jawaban AI.",
+                    isManualOverride: false
+                };
+            }
+            const dropMatch = matchDropdownOption(sub.availableOptions, sub.targetText);
+            let finalSubStatus = dropMatch.status;
+            let finalSubReason = sub.targetText ? dropMatch.reason : (sub.subMatchReason || dropMatch.reason);
+            if (sub.ambiguousSubMatch && finalSubStatus === "VALID") {
+                finalSubStatus = "NEEDS_REVIEW";
+                finalSubReason = sub.subMatchReason || "Label sub-soal ambigu, harap periksa.";
+            }
+            return {
+                ...sub,
+                aiRawText: sub.aiRawText || "",
+                matchedOption: dropMatch.matchedOption,
+                status: finalSubStatus,
+                checked: finalSubStatus === "VALID",
+                score: dropMatch.score,
+                delta: dropMatch.delta,
+                reason: finalSubReason,
+                isManualOverride: false
+            };
+        });
+
+        const allSubValid = subItems.length > 0 && subItems.every(s => s.status === "VALID");
+        const allSubFailed = subItems.length > 0 && subItems.every(s => s.status === "FAILED");
+        const parentStatus = !qEntry ? "FAILED" : (allSubValid ? "VALID" : (allSubFailed ? "FAILED" : "NEEDS_REVIEW"));
+        const avgSubScore = subItems.length > 0
+            ? Math.round(subItems.reduce((acc, s) => acc + (s.score || 0), 0) / subItems.length)
+            : 0;
+
+        return {
+            questionNo,
+            type: "matching",
+            questionEl: null,
+            fromScrapeOnly: true,
+            alreadyAnswered,
+            status: parentStatus,
+            checked: parentStatus === "VALID",
+            isManualOverride: false,
+            score: avgSubScore,
+            delta: 0,
+            reason: !qEntry ? "Nomor soal tidak ditemukan pada input jawaban AI." : (parentStatus === "VALID" ? "Cocok" : "Sebagian sub-soal perlu diperiksa."),
+            aiRawTarget: qEntry ? qEntry.rawContent : "",
+            selectedOptions: [],
+            availableOptions: [],
+            subItems,
+            essayText: "",
+            inputEl: null
+        };
     }
 
-    const scorePercent = Math.round(finalScore * 100);
-    let status = "FAILED";
-    if (scorePercent >= 75) {
-        status = "VALID";
-    } else if (scorePercent >= 45) {
-        status = "NEEDS_REVIEW";
+    // 2. Soal Isian Singkat / Essay dari data hasil scrape
+    if (scrapedQ.isShortAnswer) {
+        const cleanedEssay = qEntry
+            ? String(qEntry.singleTarget || qEntry.rawContent || "").replace(/^(?:jawaban|answer)\s*[:=]\s*/i, '').trim()
+            : "";
+        const status = cleanedEssay.length > 0 ? "VALID" : "FAILED";
+        return {
+            questionNo,
+            type: "essay",
+            questionEl: null,
+            fromScrapeOnly: true,
+            alreadyAnswered,
+            status,
+            checked: status === "VALID",
+            isManualOverride: false,
+            score: status === "VALID" ? 100 : 0,
+            delta: status === "VALID" ? 1 : 0,
+            reason: status === "VALID" ? "Siap diisi." : "Nomor soal tidak ditemukan pada input jawaban AI.",
+            aiRawTarget: qEntry ? qEntry.rawContent : "",
+            selectedOptions: [],
+            availableOptions: [],
+            subItems: [],
+            essayText: cleanedEssay,
+            inputEl: null
+        };
     }
+
+    // 3. Pilgan / True-False / Multi Checkbox dari data hasil scrape
+    let parsedOpts = [];
+    if (Array.isArray(scrapedQ.structuredOptions) && scrapedQ.structuredOptions.length > 0) {
+        parsedOpts = scrapedQ.structuredOptions.map((o, idx) => ({
+            index: idx,
+            letter: (o.letter || "").toUpperCase(),
+            text: o.text || "",
+            rawText: o.text || "",
+            cleanedText: normalizeExactStr(o.text || ""),
+            node: { __scrapedIdx: idx },
+            inputEl: null,
+            radioBtn: null
+        }));
+    } else {
+        parsedOpts = (scrapedQ.options || []).map((rawOpt, idx) => {
+            const s = String(rawOpt || "").trim();
+            const lm = s.match(/^([a-zA-Z])[.)]\s+(.*)$/);
+            const letter = lm ? lm[1].toUpperCase() : "";
+            const text = lm ? lm[2].trim() : s;
+            return {
+                index: idx,
+                letter,
+                text,
+                rawText: text,
+                cleanedText: normalizeExactStr(text),
+                node: { __scrapedIdx: idx },
+                inputEl: null,
+                radioBtn: null
+            };
+        });
+    }
+
+    const isTrueFalse = !scrapedQ.isCheckbox && parsedOpts.length === 2 && parsedOpts.every(o => {
+        const low = cleanCompareStr(o.text);
+        return ['true', 'false', 'benar', 'salah'].includes(low);
+    });
+    const qType = scrapedQ.isCheckbox ? "multi" : (isTrueFalse ? "true_false" : "single");
+
+    if (!qEntry) {
+        return {
+            questionNo,
+            type: qType,
+            questionEl: null,
+            fromScrapeOnly: true,
+            alreadyAnswered,
+            status: "FAILED",
+            checked: false,
+            isManualOverride: false,
+            score: 0,
+            delta: 0,
+            reason: "Nomor soal tidak ditemukan pada input jawaban AI.",
+            aiRawTarget: "",
+            selectedOptions: [],
+            availableOptions: parsedOpts,
+            subItems: [],
+            essayText: "",
+            inputEl: null,
+            matchRatioText: qType === "multi" ? "0/0 cocok" : ""
+        };
+    }
+
+    if (qType === "multi") {
+        const parts = (qEntry.multiTargets && qEntry.multiTargets.length > 0)
+            ? qEntry.multiTargets
+            : [qEntry.singleTarget || qEntry.rawContent];
+        const selectedMap = new Map();
+        let validMatchCount = 0;
+        let minScore = 100;
+        const reasons = [];
+
+        parts.forEach(partStr => {
+            const m = findBestNormalOption(parsedOpts, partStr);
+            if (m && m.status !== "FAILED" && m.node) {
+                if (m.status === "VALID") validMatchCount++;
+                else if (m.reason) reasons.push(m.reason);
+                minScore = Math.min(minScore, m.matchScore || 0);
+                const avail = parsedOpts.find(ao => ao.node === m.node);
+                if (avail) selectedMap.set(avail.index, avail);
+            } else if (m && m.reason) {
+                reasons.push(m.reason);
+            }
+        });
+
+        const selectedOptions = Array.from(selectedMap.values());
+        let status = "FAILED";
+        let reason = "";
+        if (selectedOptions.length === 0) {
+            status = "FAILED";
+            minScore = 0;
+            reason = reasons[0] || "Tidak ada opsi checkbox yang cocok.";
+        } else if (validMatchCount === parts.length && selectedOptions.length === parts.length) {
+            status = "VALID";
+            reason = `${selectedOptions.length}/${parts.length} cocok.`;
+        } else {
+            status = "NEEDS_REVIEW";
+            reason = reasons[0] || `${selectedOptions.length}/${parts.length} opsi cocok.`;
+        }
+
+        return {
+            questionNo,
+            type: "multi",
+            questionEl: null,
+            fromScrapeOnly: true,
+            alreadyAnswered,
+            status,
+            checked: status === "VALID",
+            isManualOverride: false,
+            score: minScore,
+            delta: 0,
+            reason,
+            aiRawTarget: qEntry.rawContent,
+            selectedOptions,
+            availableOptions: parsedOpts,
+            subItems: [],
+            essayText: "",
+            inputEl: null,
+            matchRatioText: `${selectedOptions.length}/${parts.length} cocok`
+        };
+    }
+
+    const bestMatch = findBestNormalOption(parsedOpts, qEntry.singleTarget || qEntry.rawContent);
+    const matchedAvail = (bestMatch && bestMatch.node)
+        ? parsedOpts.find(ao => ao.node === bestMatch.node)
+        : null;
 
     return {
-        scorePercent,
-        status,
-        letterScore,
-        textScore
+        questionNo,
+        type: qType,
+        questionEl: null,
+        fromScrapeOnly: true,
+        alreadyAnswered,
+        status: bestMatch.status,
+        checked: bestMatch.status === "VALID",
+        isManualOverride: false,
+        score: bestMatch.matchScore || 0,
+        delta: typeof bestMatch.delta === 'number' ? bestMatch.delta : 0,
+        reason: bestMatch.reason || "",
+        aiRawTarget: qEntry.rawContent,
+        selectedOptions: matchedAvail ? [matchedAvail] : [],
+        availableOptions: parsedOpts,
+        subItems: [],
+        essayText: "",
+        inputEl: null
     };
 }
 
-// Pencocokan opsi cerdas dengan scoring 50/50 dan validasi status
-function findBestNormalOption(optionList, targetRaw) {
-    if (!optionList || optionList.length === 0 || !targetRaw) return null;
-
-    let parsedTarget = parseEntryTarget(targetRaw);
-
-    // Hitung skor untuk setiap opsi di dalam optionList
-    let scored = optionList.map(opt => {
-        let scoreData = calculateOptionMatchScore(parsedTarget, opt);
-        return {
-            ...opt,
-            matchScore: scoreData.scorePercent,
-            status: scoreData.status,
-            scoreData: scoreData,
-            parsedTarget: parsedTarget
+function serializeVerificationDecisions(plan) {
+    const decisions = {};
+    (plan || []).forEach(item => {
+        if (!item) return;
+        const qNo = String(item.questionNo);
+        const rec = {
+            checked: Boolean(item.checked),
+            isManualOverride: Boolean(item.isManualOverride),
+            type: item.type
         };
+        if (item.type === 'single' || item.type === 'true_false') {
+            const sel = item.selectedOptions && item.selectedOptions[0];
+            if (sel) {
+                rec.selectedLetter = sel.letter || "";
+                rec.selectedText = sel.text || sel.cleanedText || "";
+            }
+        } else if (item.type === 'multi') {
+            rec.selectedItems = (item.selectedOptions || []).map(o => ({
+                letter: o.letter || "",
+                text: o.text || o.cleanedText || ""
+            }));
+        } else if (item.type === 'matching') {
+            rec.subDecisions = {};
+            (item.subItems || []).forEach(sub => {
+                rec.subDecisions[sub.subLetter] = {
+                    checked: Boolean(sub.checked),
+                    isManualOverride: Boolean(sub.isManualOverride),
+                    matchedText: sub.matchedOption ? sub.matchedOption.text : ""
+                };
+            });
+        } else if (item.type === 'essay') {
+            rec.essayText = item.essayText || "";
+        }
+        decisions[qNo] = rec;
+    });
+    return decisions;
+}
+
+function applyVerificationDecisionsToPlan(plan, decisions) {
+    if (!Array.isArray(plan) || !decisions || typeof decisions !== 'object') return plan;
+
+    plan.forEach(item => {
+        const dec = decisions[String(item.questionNo)];
+        if (!dec) return;
+
+        if (item.type === 'single' || item.type === 'true_false') {
+            if (dec.isManualOverride && (dec.selectedText || dec.selectedLetter)) {
+                let matched = (item.availableOptions || []).find(o =>
+                    dec.selectedText && cleanCompareStr(o.text) === cleanCompareStr(dec.selectedText)
+                );
+                if (!matched && dec.selectedLetter) {
+                    matched = (item.availableOptions || []).find(o => (o.letter || "").toUpperCase() === dec.selectedLetter.toUpperCase());
+                }
+                if (matched) {
+                    item.selectedOptions = [matched];
+                    item.inputEl = matched.inputEl || null;
+                    item.isManualOverride = true;
+                    item.status = "VALID";
+                    item.score = 100;
+                }
+            }
+            item.checked = Boolean(dec.checked);
+        } else if (item.type === 'multi') {
+            if (dec.isManualOverride && Array.isArray(dec.selectedItems)) {
+                const picked = [];
+                dec.selectedItems.forEach(si => {
+                    const found = (item.availableOptions || []).find(o =>
+                        (si.text && cleanCompareStr(o.text) === cleanCompareStr(si.text)) ||
+                        (si.letter && (o.letter || "").toUpperCase() === si.letter.toUpperCase())
+                    );
+                    if (found && !picked.includes(found)) picked.push(found);
+                });
+                item.selectedOptions = picked;
+                item.isManualOverride = true;
+                item.status = picked.length > 0 ? "VALID" : "FAILED";
+                item.score = picked.length > 0 ? 100 : 0;
+            }
+            item.checked = Boolean(dec.checked);
+        } else if (item.type === 'matching' && dec.subDecisions) {
+            (item.subItems || []).forEach(sub => {
+                const sd = dec.subDecisions[sub.subLetter];
+                if (!sd) return;
+                if (sd.isManualOverride && sd.matchedText) {
+                    const opt = (sub.availableOptions || []).find(o => cleanCompareStr(o.text) === cleanCompareStr(sd.matchedText));
+                    if (opt) {
+                        sub.matchedOption = opt;
+                        sub.isManualOverride = true;
+                        sub.status = "VALID";
+                        sub.score = 100;
+                    }
+                }
+                sub.checked = Boolean(sd.checked);
+            });
+            item.isManualOverride = item.subItems.some(s => s.isManualOverride);
+            item.checked = item.subItems.every(s => s.checked);
+        } else if (item.type === 'essay') {
+            if (dec.isManualOverride) {
+                item.essayText = dec.essayText || "";
+                item.isManualOverride = true;
+                item.status = item.essayText.trim() ? "VALID" : "FAILED";
+                item.score = item.essayText.trim() ? 100 : 0;
+            }
+            item.checked = Boolean(dec.checked);
+        }
+    });
+    return plan;
+}
+
+function buildFullQuizVerificationPlan(answersText, scrapeStructuredData, savedDecisions = null) {
+    const domPlan = buildVerificationPlan(answersText);
+    const domByNo = {};
+    domPlan.forEach(it => { domByNo[String(it.questionNo)] = it; });
+
+    const scrapedQs = (scrapeStructuredData && Array.isArray(scrapeStructuredData.questions))
+        ? scrapeStructuredData.questions
+        : [];
+
+    if (scrapedQs.length === 0) {
+        return applyVerificationDecisionsToPlan(domPlan, savedDecisions);
+    }
+
+    const unified = parseAnswersUnified(answersText || "");
+    const combinedByNo = {};
+
+    scrapedQs.forEach(sq => {
+        const qNo = String(sq.num || '').trim();
+        if (!qNo) return;
+        if (domByNo[qNo]) {
+            combinedByNo[qNo] = domByNo[qNo];
+        } else {
+            combinedByNo[qNo] = buildScrapedQuestionPlanItem(sq, unified);
+        }
     });
 
-    // Urutkan dari skor tertinggi ke terendah
-    scored.sort((a, b) => b.matchScore - a.matchScore);
-    let best = scored[0];
+    // Pastikan soal pada DOM halaman aktif juga selalu tercakup bila belum ada di scrape
+    domPlan.forEach(it => {
+        const qNo = String(it.questionNo);
+        if (!combinedByNo[qNo]) combinedByNo[qNo] = it;
+    });
 
-    // Jika skor tertinggi kurang dari 45%, tandai FAILED
-    if (!best || best.matchScore < 45) {
-        return {
-            node: null,
-            radioBtn: null,
-            letter: "-",
-            rawText: "",
-            cleanedText: "",
-            matchScore: best ? best.matchScore : 0,
-            status: "FAILED",
-            parsedTarget: parsedTarget
-        };
-    }
-
-    return best;
+    const fullPlan = Object.values(combinedByNo).sort((a, b) => Number(a.questionNo) - Number(b.questionNo));
+    return applyVerificationDecisionsToPlan(fullPlan, savedDecisions);
 }
 
-function parseAnswersToMap(answersText) {
-    let lines = (answersText || "").split('\n').map(l => l.trim()).filter(Boolean);
-    let questionMap = {};
-    let currentQNum = null;
+// ========================================================
+// 6. DOM EXECUTOR & LINTAS-HALAMAN TELEMETRY (executeVerifiedPlan)
+// ========================================================
+function dispatchFullDomEvents(el, actionType, valueToSet) {
+    if (!el) return;
+    try { el.focus(); } catch (e) {}
 
-    lines.forEach(line => {
-        // e.g. "1. ..." atau "Soal 1: ..." atau "Question 1. ..."
-        let qMatch = line.match(/^(?:soal\s*|question\s*)?(\d+)[.):\s]\s*(.*)/i);
-        if (qMatch) {
-            currentQNum = qMatch[1];
-            let content = qMatch[2].trim();
-            if (!questionMap[currentQNum]) {
-                questionMap[currentQNum] = { fullText: "", lines: [], pairs: [], flatItems: [], rawItems: [] };
-            }
-            if (content) {
-                questionMap[currentQNum].lines.push(content);
-                questionMap[currentQNum].fullText += " " + content;
-                addPairOrItem(content, questionMap[currentQNum]);
-            }
-        } else if (currentQNum) {
-            // Baris lanjutan untuk nomor soal yang sama
-            questionMap[currentQNum].lines.push(line);
-            questionMap[currentQNum].fullText += " " + line;
-            addPairOrItem(line, questionMap[currentQNum]);
+    if (actionType === 'check') {
+        if (!el.checked) {
+            el.click();
+            if (!el.checked) el.checked = true;
+        }
+    } else if (actionType === 'uncheck') {
+        if (el.checked) {
+            el.click();
+            if (el.checked) el.checked = false;
+        }
+    } else if (actionType === 'select') {
+        try { el.click(); } catch (e) {}
+        el.value = valueToSet;
+        const opt = Array.from(el.options || []).find(o => o.value === valueToSet);
+        if (opt) opt.selected = true;
+    } else if (actionType === 'text') {
+        try { el.click(); } catch (e) {}
+        el.value = valueToSet;
+    }
+
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+}
+
+function formatSessionDuration(durationMs) {
+    const sec = Math.max(0.1, (durationMs || 0) / 1000);
+    if (sec < 60) return `${sec.toFixed(1)} dtk`;
+    const mins = Math.floor(sec / 60);
+    const remSec = Math.round(sec % 60);
+    return `${mins}m ${remSec}d`;
+}
+
+function buildSessionSummarySnapshot(sessionStats) {
+    const qMap = (sessionStats && sessionStats.questions) ? sessionStats.questions : {};
+    const qList = Object.values(qMap).sort((a, b) => Number(a.questionNo) - Number(b.questionNo));
+
+    let autoValid = 0;
+    let manualOverride = 0;
+    let skippedFailed = 0;
+    let alreadyFilled = 0;
+    let confidenceSum = 0;
+    let confidenceCount = 0;
+    let domVerifiedPassed = 0;
+    let domVerifiedTotal = 0;
+    const skippedItems = [];
+
+    const typeBreakdown = {
+        single: { total: 0, filled: 0 },
+        true_false: { total: 0, filled: 0 },
+        multi: { total: 0, filled: 0 },
+        matching: { total: 0, filled: 0, subTotal: 0, subFilled: 0 },
+        essay: { total: 0, filled: 0 }
+    };
+
+    qList.forEach(rec => {
+        const tKey = typeBreakdown[rec.type] ? rec.type : 'single';
+        typeBreakdown[tKey].total++;
+
+        if (rec.outcome === 'AUTO_VALID') {
+            autoValid++;
+            typeBreakdown[tKey].filled++;
+        } else if (rec.outcome === 'MANUAL_OVERRIDE') {
+            manualOverride++;
+            typeBreakdown[tKey].filled++;
+        } else if (rec.outcome === 'ALREADY_FILLED') {
+            alreadyFilled++;
+            typeBreakdown[tKey].filled++;
+        } else {
+            skippedFailed++;
+        }
+
+        if (rec.type === 'matching') {
+            typeBreakdown.matching.subTotal += (rec.subTotal || 0);
+            typeBreakdown.matching.subFilled += (rec.subFilled || 0);
+        }
+
+        if (rec.outcome === 'AUTO_VALID' || rec.outcome === 'MANUAL_OVERRIDE') {
+            confidenceSum += (typeof rec.score === 'number' ? rec.score : 100);
+            confidenceCount++;
+        }
+
+        domVerifiedPassed += (rec.domVerifiedPassed || 0);
+        domVerifiedTotal += (rec.domVerifiedTotal || 0);
+
+        if (Array.isArray(rec.skippedDetails) && rec.skippedDetails.length > 0) {
+            rec.skippedDetails.forEach(sk => skippedItems.push(sk));
         }
     });
 
-    return questionMap;
+    const totalScanned = qList.length;
+    const totalFilled = autoValid + manualOverride + alreadyFilled;
+    const fillPercent = totalScanned > 0 ? Math.round((totalFilled / totalScanned) * 100) : 0;
+    const avgConfidence = confidenceCount > 0 ? Math.round(confidenceSum / confidenceCount) : (alreadyFilled > 0 ? 100 : 0);
+    const now = Date.now();
+    const startedAt = (sessionStats && sessionStats.startedAt) ? sessionStats.startedAt : now;
+    const durationMs = Math.max(100, (sessionStats?.completedAt || now) - startedAt);
+
+    return {
+        startedAt,
+        completedAt: sessionStats?.completedAt || now,
+        durationMs,
+        durationText: formatSessionDuration(durationMs),
+        totalScanned,
+        totalFilled,
+        fillPercent,
+        counts: {
+            autoValid,
+            manualOverride,
+            skippedFailed,
+            alreadyFilled
+        },
+        avgConfidence,
+        domVerifiedPassed,
+        domVerifiedTotal,
+        allDomVerified: domVerifiedPassed === domVerifiedTotal,
+        typeBreakdown,
+        skippedItems
+    };
 }
 
-function addPairOrItem(line, qObj) {
-    let clean = line.replace(/^(?:soal\s*|question\s*)?\d+[.):\s]\s*|^[-*•\s]+/, '').trim();
-    // Cek apakah ada pemisah pasangan, misal ":", "->", "=>", "=", atau "—"
-    let pair = clean.match(/^(.+?)\s*(?::|->|=>|=|—|–)\s*(.+)$/);
-    if (pair && pair[1].length < 120) {
-        qObj.pairs.push({
-            subName: cleanCompareStr(pair[1]),
-            rawTarget: pair[2].trim(),
-            target: cleanCompareStr(pair[2])
-        });
-    }
-    qObj.rawItems = qObj.rawItems || [];
-    qObj.rawItems.push(clean);
-    qObj.flatItems.push(cleanCompareStr(clean));
-}
+// 2.2 FASE EKSEKUSI INJECT (Hanya mengeksekusi checked === true + Post-Inject DOM Verification)
+function executeVerifiedPlan(plan, options = {}) {
+    ensureInjectedStyles();
+    clearVerificationPreviewHighlights();
 
-function findOptionForSubQuestion(select, subText, qData, rowIndex) {
-    if (!select || !select.options) return null;
-    let validOptions = Array.from(select.options).filter(o => o.value !== "0" && !cleanCompareStr(o.text).startsWith('choose'));
-    if (validOptions.length === 0) return null;
-
-    let cleanSub = cleanCompareStr(subText);
-
-    // 1. Cek dari pairs berdasarkan kecocokan nama sub-soal
-    if (qData && qData.pairs && qData.pairs.length > 0) {
-        for (let pair of qData.pairs) {
-            if (pair.subName && (cleanSub.includes(pair.subName) || pair.subName.includes(cleanSub))) {
-                let targetExact = normalizeExactStr(pair.rawTarget || pair.target);
-                
-                // Prioritas 1: Exact Match (Case-Sensitive)
-                let matchExact = validOptions.find(o => normalizeExactStr(o.text) === targetExact);
-                if (matchExact) return matchExact;
-
-                // Prioritas 2: Exact Match dengan normalisasi tanda kutip
-                let targetQuotes = targetExact.replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
-                let matchQuotes = validOptions.find(o => normalizeExactStr(o.text).replace(/[“”]/g, '"').replace(/[‘’]/g, "'") === targetQuotes);
-                if (matchQuotes) return matchQuotes;
-
-                // Prioritas 3: Exact Match Case-Insensitive (jika tepat 1 opsi)
-                let ciList = validOptions.filter(o => normalizeExactStr(o.text).toLowerCase() === targetExact.toLowerCase());
-                if (ciList.length === 1) return ciList[0];
-            }
-        }
+    if (!Array.isArray(plan) || plan.length === 0) {
+        showInPageToast("Tidak ada rencana verifikasi soal untuk dieksekusi.", "warning");
+        return;
     }
 
-    // 2. Cek secara sekuensial berdasarkan rowIndex pada rawItems
-    if (qData && qData.rawItems && qData.rawItems[rowIndex]) {
-        let seqTargetExact = normalizeExactStr(qData.rawItems[rowIndex]);
-        let matchExact = validOptions.find(o => normalizeExactStr(o.text) === seqTargetExact);
-        if (matchExact) return matchExact;
+    const skipAlreadyAnswered = options.skipAlreadyAnswered !== false;
+    const currentQuizUrlBase = window.location.href.split('?')[0] + (window.location.search.match(/attempt=\d+/) ? `?${window.location.search.match(/attempt=\d+/)[0]}` : '');
 
-        let ciList = validOptions.filter(o => normalizeExactStr(o.text).toLowerCase() === seqTargetExact.toLowerCase());
-        if (ciList.length === 1) return ciList[0];
-    }
+    showLmsHud("INJECTOR AKTIF", "Mengeksekusi jawaban terverifikasi pada halaman ini...", 12, "INJECTING");
+    setLmsHudExtraActions(null);
 
-    // 3. Cek apakah ada opsi yang teksnya persis muncul sebagai kata utuh dalam fullText soal ini
-    if (qData && qData.fullText) {
-        let exactCandidates = validOptions.filter(o => {
-            let optExact = normalizeExactStr(o.text);
-            let regex = new RegExp(`(?:^|[\\s,;:])${escapeRegExp(optExact)}(?:$|[\\s,;:.])`);
-            return regex.test(qData.fullText);
-        });
-        if (exactCandidates.length === 1) {
-            return exactCandidates[0];
-        }
-    }
-
-    return null;
-}
-
-
-// ========================================================
-// 6. FUNGSI: INJECTOR AUTO-FILL (SMART MATCHING UNTUK SOAL NORMAL & BERANAK)
-// ========================================================
-function parseRawAnswerEntries(answersText) {
-    let lines = (answersText || "").split('\n').map(l => l.trim()).filter(Boolean);
-    let parsedEntries = [];
-
-    lines.forEach((rawLine, index) => {
-        let line = stripMarkdownFormatting(rawLine);
-        if (!line) return;
-        let qNum = null;
-        let content = line;
-        
-        let qMatch = line.match(/^(?:soal\s*|question\s*|no\.?\s*)?(\d+)[.):\s]\s*(.*)/i);
-        if (qMatch) {
-            qNum = qMatch[1];
-            content = qMatch[2].trim();
-        }
-
-        let cleanContent = (content || line).replace(/^[-*•\s]+/, '').trim();
-
-        // 1. ALUR UTAMA (PRIMARY FLOW): Pemisah pipa '|' untuk soal beranak dalam 1 baris
-        let hasPipes = cleanContent.includes('|');
-        let pipeItems = [];
-        if (hasPipes) {
-            let rawParts = cleanContent.split('|').map(p => p.trim()).filter(Boolean);
-            pipeItems = rawParts.map(parsePipeSubPart);
-        }
-
-        // 2. ALUR CADANGAN (FALLBACK FLOW): Pasangan sub-soal tunggal per baris
-        let pairMatch = cleanContent.match(/^(.+?)\s*(?::|->|=>|=|—|–)\s*(.+)$/);
-        let pair = null;
-        if (pairMatch && pairMatch[1].length < 120) {
-            pair = {
-                subName: cleanCompareStr(pairMatch[1]),
-                rawSubName: pairMatch[1].trim(),
-                target: cleanCompareStr(pairMatch[2]),
-                rawTarget: pairMatch[2].trim()
+    chrome.storage.local.get(['injectSessionStats', 'injectAuditLog'], (data) => {
+        const now = Date.now();
+        let sessionStats = data.injectSessionStats;
+        if (!sessionStats || typeof sessionStats !== 'object' || sessionStats.quizUrlBase !== currentQuizUrlBase) {
+            sessionStats = {
+                quizUrlBase: currentQuizUrlBase,
+                startedAt: now,
+                updatedAt: now,
+                questions: {}
             };
         }
 
-        parsedEntries.push({
-            index: index,
-            originalLine: line,
-            qNum: qNum,
-            content: content,
-            cleanContent: cleanContent,
-            hasPipes: hasPipes,
-            pipeItems: pipeItems,
-            pair: pair,
-            consumed: false
-        });
-    });
-
-    return parsedEntries;
-}
-
-function autoFillAndNext() {
-    ensureInjectedStyles();
-    showLmsHud("AUTO-FILL INJECTOR", "Mempersiapkan pengisian jawaban kuis...", 15);
-
-    chrome.storage.local.get(['savedAnswers', 'consumedEntryIndexes', 'injectAuditLog'], (data) => {
-        if (!data.savedAnswers) return;
-
-        let answersText = data.savedAnswers;
-        let parsedEntries = parseRawAnswerEntries(answersText);
         let currentAuditLog = Array.isArray(data.injectAuditLog) ? data.injectAuditLog : [];
-        
-        // Pulihkan entri yang sudah terpakai dari halaman sebelumnya jika ada
-        if (Array.isArray(data.consumedEntryIndexes)) {
-            data.consumedEntryIndexes.forEach(idx => {
-                if (parsedEntries[idx]) parsedEntries[idx].consumed = true;
-            });
-        }
+        let currentDelay = 220;
+        const totalOnPage = plan.length;
+        const pageVerificationPromises = [];
+        let pageSkippedCount = 0;
 
-        let questions = Array.from(document.querySelectorAll('.que'));
-        let totalQuestions = questions.length;
-        let currentDelay = 300;
+        plan.forEach((item, qIdx) => {
+            const qNum = String(item.questionNo);
+            const percent = Math.round(((qIdx + 1) / totalOnPage) * 85);
 
-        questions.forEach((q, qIndex) => {
-            let qNum = q.querySelector('.qno')?.innerText.trim() || (qIndex + 1).toString();
-            let percent = Math.round(((qIndex + 1) / totalQuestions) * 85);
+            // Bersihkan entri audit lama untuk nomor soal ini
+            currentAuditLog = currentAuditLog.filter(log => String(log.qNum) !== qNum && !String(log.qNum).startsWith(`${qNum} (`));
 
-            // Deteksi Tipe Soal:
-            let matchRows = Array.from(q.querySelectorAll('table.answer tbody tr, table.answer tr, .ablock table tr'))
-                .filter(r => r.querySelector('select') !== null);
-            let isMatchQuestion = q.classList.contains('match') || matchRows.length > 0;
+            registerTimer(() => {
+                if (item.questionEl) {
+                    item.questionEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
 
-            // Deteksi Tipe Soal: Isian Singkat (Short Answer / Text Input / Numerical)
-            let textInput = q.querySelector('.answer input[type="text"], .answer input[type="number"], .answer input:not([type]), .ablock input[type="text"], input[type="text"].form-control, .answer textarea, input[type="text"]');
-            let isShortAnswer = q.classList.contains('shortanswer') || q.classList.contains('numerical') || (textInput !== null && !isMatchQuestion && !q.querySelector('input[type="radio"], input[type="checkbox"]'));
+                // 1. Cek opsi Lewati soal yang sudah terisi (kecuali di-override manual)
+                if (skipAlreadyAnswered && item.alreadyAnswered && !item.isManualOverride) {
+                    sessionStats.questions[qNum] = {
+                        questionNo: qNum,
+                        type: item.type,
+                        outcome: "ALREADY_FILLED",
+                        navColor: "valid",
+                        score: item.score || 100,
+                        domVerifiedPassed: 0,
+                        domVerifiedTotal: 0,
+                        subTotal: item.type === 'matching' ? (item.subItems?.length || 0) : 0,
+                        subFilled: item.type === 'matching' ? (item.subItems?.length || 0) : 0,
+                        skippedDetails: []
+                    };
+                    applyQuizNavColors(sessionStats);
+                    showLmsHud("INJECTOR AKTIF", `Soal No. ${qNum}: Sudah terisi sebelumnya (Dilewati).`, percent, "INJECTING");
+                    return;
+                }
 
-            if (isMatchQuestion && matchRows.length > 0) {
-                // ========================================================
-                // KONDISI TIPE BARU (SOAL BERANAK / MATCHING QUESTION)
-                // ========================================================
-                registerTimer(() => {
-                    q.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    showLmsHud("AUTO-FILL INJECTOR", `Mengerjakan Soal Beranak No. ${qNum}...`, percent);
-                }, currentDelay);
+                // 2. Eksekusi khusus soal Matching per sub-soal
+                if (item.type === 'matching' && Array.isArray(item.subItems)) {
+                    let subFilledCount = 0;
+                    let subAlreadyCount = 0;
+                    let domAttempted = 0;
+                    let domPassed = 0;
+                    const skippedSubDetails = [];
 
-                currentDelay += 350;
-
-                // Loop setiap sub-soal dengan dropdown "Choose"
-                matchRows.forEach((row, rIdx) => {
-                    let select = row.querySelector('select');
-                    let subTextEl = row.querySelector('td.text');
-                    let subText = subTextEl ? subTextEl.innerText.trim() : `Sub-soal ${rIdx + 1}`;
-
-                    // Step A: Klik tombol / dropdown "Choose" pada sub-soal
-                    registerTimer(() => {
-                        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        showLmsHud("AUTO-FILL INJECTOR", `Membuka dropdown "${subText}"...`, percent);
-                        if (select) {
-                            select.focus();
-                            select.click();
-                            triggerClickFx(select, '#FFDE59');
-                        }
-                    }, currentDelay);
-
-                    currentDelay += 350;
-
-                    // Step B: Cari dan klik opsi jawaban di dalam dropdown sesuai data jawaban user
-                    registerTimer(() => {
-                        let cleanSub = cleanCompareStr(subText);
-                        let expectedLetter = getLetterLabel(rIdx);
-                        let targetExact = "";
-
-                        // ========================================================
-                        // 1. ALUR UTAMA (PRIMARY FLOW): Membaca output dengan tanda pipa '|'
-                        // ========================================================
-                        let pipeEntry = parsedEntries.find(e => !e.consumed && e.hasPipes && e.qNum === qNum)
-                                     || parsedEntries.find(e => !e.consumed && e.hasPipes);
-
-                        if (pipeEntry && pipeEntry.pipeItems && pipeEntry.pipeItems.length > 0) {
-                            // Prioritas A: Cocokkan nama sub-soal
-                            let matchedPipeItem = pipeEntry.pipeItems.find(item => !item.consumed && item.subName && (cleanSub.includes(item.subName) || item.subName.includes(cleanSub)));
-                            // Prioritas B: Cocokkan abjad (a, b, c, ...)
-                            if (!matchedPipeItem) {
-                                matchedPipeItem = pipeEntry.pipeItems.find(item => !item.consumed && item.letter && item.letter === expectedLetter);
-                            }
-                            // Prioritas C: Cocokkan urutan baris rIdx
-                            if (!matchedPipeItem && pipeEntry.pipeItems[rIdx] && !pipeEntry.pipeItems[rIdx].consumed) {
-                                matchedPipeItem = pipeEntry.pipeItems[rIdx];
-                            }
-                            // Prioritas D: Ambil item unconsumed pertama
-                            if (!matchedPipeItem) {
-                                matchedPipeItem = pipeEntry.pipeItems.find(item => !item.consumed);
-                            }
-
-                            if (matchedPipeItem) {
-                                matchedPipeItem.consumed = true;
-                                targetExact = normalizeExactStr(matchedPipeItem.rawTarget);
-                                if (pipeEntry.pipeItems.every(it => it.consumed)) {
-                                    pipeEntry.consumed = true;
-                                }
-                            }
+                    item.subItems.forEach(sub => {
+                        const subKey = `${qNum} (${sub.subLetter})`;
+                        if (skipAlreadyAnswered && sub.alreadyAnswered && !sub.isManualOverride) {
+                            subFilledCount++;
+                            subAlreadyCount++;
+                            return;
                         }
 
-                        // ========================================================
-                        // 2. ALUR CADANGAN (FALLBACK FLOW): Sistem inject sebelumnya
-                        // ========================================================
-                        if (!targetExact) {
-                            // 1. Cari entry yang belum terkonsumsi yang memiliki nama sub-soal ini
-                            let matchedEntry = parsedEntries.find(e => !e.consumed && e.pair && (cleanSub.includes(e.pair.subName) || e.pair.subName.includes(cleanSub)));
-                            
-                            // 2. Jika tidak ada pair yang cocok berdasarkan nama, cari unconsumed entry dengan qNum === qNum
-                            if (!matchedEntry) {
-                                matchedEntry = parsedEntries.find(e => !e.consumed && e.qNum === qNum);
+                        if (sub.checked && sub.selectEl && sub.matchedOption) {
+                            domAttempted++;
+                            dispatchFullDomEvents(sub.selectEl, 'select', sub.matchedOption.value);
+
+                            if (sub.rowEl) {
+                                sub.rowEl.classList.remove('lms-solver-highlight-review');
+                                sub.rowEl.classList.add('lms-solver-highlight-selected');
+                                sub.rowEl.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge').forEach(b => b.remove());
+                                const badge = document.createElement('span');
+                                badge.className = 'lms-solver-auto-badge';
+                                badge.innerText = sub.isManualOverride ? 'MANUAL' : 'AUTO-FILLED';
+                                (sub.rowEl.querySelector('td.control') || sub.rowEl).appendChild(badge);
                             }
+                            triggerClickFx(sub.selectEl, sub.isManualOverride ? '#818CF8' : '#22C55E');
+                            subFilledCount++;
 
-                            // 3. Fallback jika masih belum ada, ambil unconsumed entry pertama yang memiliki pair
-                            if (!matchedEntry) {
-                                matchedEntry = parsedEntries.find(e => !e.consumed && e.pair);
-                            }
-
-                            if (matchedEntry) {
-                                matchedEntry.consumed = true;
-                                targetExact = normalizeExactStr(matchedEntry.pair ? matchedEntry.pair.rawTarget : matchedEntry.content);
-                            }
-                        }
-
-                        let validOptions = select ? Array.from(select.options).filter(o => o.value !== "0" && !cleanCompareStr(o.text).startsWith('choose') && !cleanCompareStr(o.text).startsWith('pilih')) : [];
-                        let matchedOption = null;
-                        let matchConfidence = 100;
-                        let matchStatus = "VALID";
-
-                        if (targetExact && validOptions.length > 0) {
-                            // Exact Match (Case-Sensitive)
-                            matchedOption = validOptions.find(o => normalizeExactStr(o.text) === targetExact);
-                            if (!matchedOption) {
-                                let targetQuotes = targetExact.replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
-                                matchedOption = validOptions.find(o => normalizeExactStr(o.text).replace(/[“”]/g, '"').replace(/[‘’]/g, "'") === targetQuotes);
-                            }
-                            if (!matchedOption) {
-                                let ciList = validOptions.filter(o => normalizeExactStr(o.text).toLowerCase() === targetExact.toLowerCase());
-                                if (ciList.length === 1) matchedOption = ciList[0];
-                            }
-                            // Fuzzy fallback jika AI sedikit berbeda tanda baca/kata
-                            if (!matchedOption) {
-                                let bestSim = 0;
-                                let bestOpt = null;
-                                validOptions.forEach(o => {
-                                    let sim = computeRefinedSimilarity(targetExact, normalizeExactStr(o.text));
-                                    if (sim > bestSim) {
-                                        bestSim = sim;
-                                        bestOpt = o;
-                                    }
-                                });
-                                matchConfidence = Math.round(bestSim * 100);
-                                if (bestOpt && bestSim >= 0.75) {
-                                    matchedOption = bestOpt;
-                                    matchStatus = "VALID";
-                                } else if (bestOpt && bestSim >= 0.50) {
-                                    matchedOption = bestOpt;
-                                    matchStatus = "NEEDS_REVIEW";
-                                } else {
-                                    matchStatus = "FAILED";
-                                }
-                            }
-                        } else {
-                            matchStatus = "FAILED";
-                            matchConfidence = 0;
-                        }
-
-                        let subAuditKey = `${qNum} (${expectedLetter})`;
-                        currentAuditLog = currentAuditLog.filter(item => item.qNum !== subAuditKey);
-
-                        if (select && matchedOption) {
-                            select.value = matchedOption.value;
-                            matchedOption.selected = true;
-                            select.dispatchEvent(new Event('change', { bubbles: true }));
-                            select.dispatchEvent(new Event('input', { bubbles: true }));
-
-                            row.classList.remove('lms-solver-highlight-selected', 'lms-solver-highlight-review');
-                            row.classList.add(matchStatus === "NEEDS_REVIEW" ? 'lms-solver-highlight-review' : 'lms-solver-highlight-selected');
-                            triggerClickFx(select, matchStatus === "NEEDS_REVIEW" ? '#FFDE59' : '#22C55E');
-
-                            row.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge').forEach(b => b.remove());
-                            let badge = document.createElement('span');
-                            badge.className = matchStatus === "NEEDS_REVIEW" ? 'lms-solver-review-badge' : 'lms-solver-auto-badge';
-                            badge.innerText = matchStatus === "NEEDS_REVIEW" ? `CEK ULANG (${matchConfidence}%)` : 'AUTO-FILLED';
-                            let targetContainer = row.querySelector('td.control') || row;
-                            targetContainer.appendChild(badge);
-
-                            if (matchStatus === "NEEDS_REVIEW") {
-                                currentAuditLog.push({
-                                    qNum: subAuditKey,
-                                    status: "NEEDS_REVIEW",
-                                    score: matchConfidence,
-                                    selectedLetter: expectedLetter.toUpperCase(),
-                                    selectedText: matchedOption.text.trim(),
-                                    targetInput: targetExact,
-                                    reason: `Kecocokan dropdown ${matchConfidence}% (< 75%) untuk sub-soal "${subText.slice(0, 50)}".`
-                                });
-                                chrome.storage.local.set({ injectAuditLog: currentAuditLog });
-                            }
-
-                            showLmsHud("AUTO-FILL INJECTOR", `Sub-soal "${subText}" -> "${matchedOption.text.trim()}" terisi!`, percent);
-                        } else {
-                            currentAuditLog.push({
-                                qNum: subAuditKey,
-                                status: "FAILED",
-                                score: matchConfidence,
-                                selectedLetter: "-",
-                                selectedText: "-",
-                                targetInput: targetExact || "(Tidak ada target)",
-                                reason: `Dropdown sub-soal "${subText.slice(0, 50)}" tidak menemukan opsi yang cocok.`
+                            // Post-Inject DOM Verification (150ms)
+                            const verifPromise = new Promise(resolve => {
+                                setTimeout(() => {
+                                    const ok = Boolean(sub.selectEl && sub.selectEl.value === sub.matchedOption.value);
+                                    if (ok) domPassed++;
+                                    resolve(ok);
+                                }, 150);
                             });
-                            chrome.storage.local.set({ injectAuditLog: currentAuditLog });
-                            console.log(`[LMS Auto-Solver] Sub-soal "${subText}" tidak menemukan opsi yang cocok.`);
+                            pageVerificationPromises.push(verifPromise);
+                        } else {
+                            pageSkippedCount++;
+                            const skipLabel = `No. ${qNum} (${sub.subLetter})`;
+                            const skipReason = sub.reason || "Sub-soal tidak dicentang / dilewati.";
+                            skippedSubDetails.push({
+                                label: skipLabel,
+                                questionNo: qNum,
+                                subLetter: sub.subLetter,
+                                reason: skipReason
+                            });
+                            currentAuditLog.push({
+                                qNum: subKey,
+                                status: sub.status === 'NEEDS_REVIEW' ? 'NEEDS_REVIEW' : 'FAILED',
+                                score: sub.score || 0,
+                                selectedLetter: sub.subLetter.toUpperCase(),
+                                selectedText: "-",
+                                targetInput: sub.aiRawText || "(Tidak terdeteksi)",
+                                reason: skipReason
+                            });
                         }
-                    }, currentDelay);
+                    });
 
-                    // Step C: Diulang untuk sub-soal berikutnya
-                    currentDelay += 400;
-                });
+                    const outcome = subAlreadyCount === item.subItems.length
+                        ? "ALREADY_FILLED"
+                        : (skippedSubDetails.length > 0
+                            ? "SKIPPED_FAILED"
+                            : ((item.isManualOverride || item.subItems.some(s => s.isManualOverride)) ? "MANUAL_OVERRIDE" : "AUTO_VALID"));
 
-                // Pastikan jika soal beranak ini menggunakan pipeEntry, entri ditandai consumed setelah semua baris selesai
-                registerTimer(() => {
-                    let pipeEntry = parsedEntries.find(e => !e.consumed && e.hasPipes && e.qNum === qNum);
-                    if (pipeEntry) pipeEntry.consumed = true;
-                }, currentDelay);
+                    const hasAnyFilledSub = subFilledCount > 0;
+                    const hasReviewSub = item.subItems.some(s => s.status === 'NEEDS_REVIEW');
+                    const navColor = (outcome === 'AUTO_VALID' || outcome === 'MANUAL_OVERRIDE' || outcome === 'ALREADY_FILLED')
+                        ? 'valid'
+                        : ((hasAnyFilledSub || hasReviewSub) ? 'review' : 'failed');
 
-            } else if (isShortAnswer && textInput) {
-                // ========================================================
-                // KONDISI TIPE BARU (SOAL ISIAN SINGKAT / SHORT ANSWER)
-                // ========================================================
-                registerTimer(() => {
-                    q.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    showLmsHud("AUTO-FILL INJECTOR", `Mengerjakan Soal Isian No. ${qNum}...`, percent);
+                    const rec = {
+                        questionNo: qNum,
+                        type: "matching",
+                        outcome,
+                        navColor,
+                        score: item.score || 0,
+                        domVerifiedPassed: domAttempted,
+                        domVerifiedTotal: domAttempted,
+                        subTotal: item.subItems.length,
+                        subFilled: subFilledCount,
+                        skippedDetails: skippedSubDetails
+                    };
+                    sessionStats.questions[qNum] = rec;
+                    applyQuizNavColors(sessionStats);
 
-                    // 1. Cari entry yang belum terkonsumsi untuk nomor soal ini
-                    let matchedEntry = parsedEntries.find(e => !e.consumed && e.qNum === qNum);
+                    pageVerificationPromises.push(Promise.resolve().then(async () => {
+                        await new Promise(r => setTimeout(r, 170));
+                        rec.domVerifiedPassed = domPassed;
+                    }));
 
-                    // Fallback jika tidak ada pencocokan nomor soal yang persis
-                    if (!matchedEntry) {
-                        matchedEntry = parsedEntries.find(e => !e.consumed && !e.hasPipes && !e.pair);
-                    }
-                    if (!matchedEntry) {
-                        matchedEntry = parsedEntries.find(e => !e.consumed);
-                    }
+                    showLmsHud("INJECTOR AKTIF", `Soal Matching No. ${qNum}: ${subFilledCount}/${item.subItems.length} sub-soal terisi.`, percent, "INJECTING");
+                    return;
+                }
 
-                    // Bersihkan audit log lama untuk soal ini
-                    currentAuditLog = currentAuditLog.filter(item => item.qNum !== qNum);
+                // 3. Jika item tidak dicentang (NEEDS_REVIEW atau FAILED yang tidak di-approve) -> SKIP murni!
+                if (!item.checked) {
+                    pageSkippedCount++;
+                    const skipReason = item.reason || "Soal tidak dicentang pada tahap verifikasi (Zero False Positive).";
+                    const navColor = item.status === 'NEEDS_REVIEW' ? 'review' : 'failed';
+                    sessionStats.questions[qNum] = {
+                        questionNo: qNum,
+                        type: item.type,
+                        outcome: "SKIPPED_FAILED",
+                        navColor,
+                        score: item.score || 0,
+                        domVerifiedPassed: 0,
+                        domVerifiedTotal: 0,
+                        subTotal: 0,
+                        subFilled: 0,
+                        skippedDetails: [{
+                            label: `No. ${qNum}`,
+                            questionNo: qNum,
+                            reason: skipReason
+                        }]
+                    };
+                    applyQuizNavColors(sessionStats);
+                    currentAuditLog.push({
+                        qNum: qNum,
+                        status: item.status === 'NEEDS_REVIEW' ? 'NEEDS_REVIEW' : 'FAILED',
+                        score: item.score || 0,
+                        selectedLetter: "-",
+                        selectedText: "DILEWATI (SKIP)",
+                        targetInput: item.aiRawTarget || "(Tidak ada jawaban)",
+                        reason: skipReason
+                    });
+                    showLmsHud("INJECTOR AKTIF", `Soal No. ${qNum}: Dilewati demi mencegah salah klik.`, percent, "INJECTING");
+                    return;
+                }
 
-                    if (matchedEntry) {
-                        matchedEntry.consumed = true;
-
-                        // Bersihkan teks jawaban (hilangkan prefix "1. ", "Soal 1: ", "Jawaban: ", dll)
-                        let answerVal = matchedEntry.content || matchedEntry.cleanContent || matchedEntry.originalLine || "";
-                        answerVal = answerVal
-                            .replace(/^(?:soal\s*|question\s*)?\d+[.):\s]\s*/i, '')
-                            .replace(/^(?:jawaban|answer)\s*[:=]\s*/i, '')
-                            .trim();
-
-                        // 1. Fokus & Klik pada kolom input putih
-                        textInput.focus();
-                        textInput.click();
-                        triggerClickFx(textInput, '#FFDE59');
-
-                        // 2. Isi nilai ke input
-                        textInput.value = answerVal;
-
-                        // 3. Dispatch event agar Moodle mendeteksi perubahan input dan auto-save
-                        textInput.dispatchEvent(new Event('input', { bubbles: true }));
-                        textInput.dispatchEvent(new Event('change', { bubbles: true }));
-                        textInput.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
-
-                        // 4. Efek visual & Neo-brutalist styling
-                        textInput.classList.remove('lms-solver-highlight-review');
-                        textInput.classList.add('lms-solver-highlight-selected');
-                        triggerClickFx(textInput, '#22C55E');
-
-                        // 5. Tambahkan badge AUTO-FILLED
-                        let oldBadges = q.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge');
-                        oldBadges.forEach(b => b.remove());
-
-                        let badge = document.createElement('span');
-                        badge.className = 'lms-solver-auto-badge';
-                        badge.innerText = 'AUTO-FILLED';
-                        let container = textInput.parentElement || q;
-                        container.appendChild(badge);
-
-                        currentAuditLog.push({
-                            qNum: qNum,
-                            status: "VALID",
-                            score: 100,
-                            selectedLetter: "-",
-                            selectedText: answerVal,
-                            targetInput: answerVal,
-                            reason: "Soal isian berhasil diisi dan disinkronisasi."
-                        });
-
-                        showLmsHud("AUTO-FILL INJECTOR", `Soal No. ${qNum} -> "${answerVal}" Terisi!`, percent);
-                    } else {
-                        currentAuditLog.push({
-                            qNum: qNum,
-                            status: "FAILED",
+                // 4. Eksekusi Essay / Isian Singkat
+                if (item.type === 'essay') {
+                    const inp = item.inputEl;
+                    const val = String(item.essayText || '').trim();
+                    if (!inp || !val) {
+                        pageSkippedCount++;
+                        sessionStats.questions[qNum] = {
+                            questionNo: qNum,
+                            type: "essay",
+                            outcome: "SKIPPED_FAILED",
                             score: 0,
-                            selectedLetter: "-",
-                            selectedText: "-",
-                            targetInput: "(Tidak ada input jawaban)",
-                            reason: "Tidak ditemukan jawaban untuk soal isian nomor ini."
-                        });
-
-                        showLmsHud("AUTO-FILL INJECTOR", `Soal No. ${qNum}: Jawaban tidak ditemukan!`, percent);
-                    }
-
-                    chrome.storage.local.set({ injectAuditLog: currentAuditLog });
-                }, currentDelay);
-
-                currentDelay += 750;
-
-            } else {
-                // ========================================================
-                // KONDISI NORMAL (SOAL PILIHAN GANDA / TRUE FALSE)
-                // Menggunakan SMART MATCH: Skoring Huruf (50%) + Teks (50%) & Threshold
-                // ========================================================
-                let optionNodes = Array.from(q.querySelectorAll('.answer .r0, .answer .r1, .answer > div'));
-
-                registerTimer(() => {
-                    q.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    showLmsHud("AUTO-FILL INJECTOR", `Mengerjakan Soal No. ${qNum}...`, percent);
-
-                    let optionList = optionNodes.map(optNode => extractOptionData(optNode)).filter(o => o.radioBtn !== null);
-                    let isCheckboxQuestion = optionList.length > 0 && optionList.every(o => o.radioBtn && o.radioBtn.type === 'checkbox');
-
-                    // DUKUNGAN KHUSUS: Soal Pilihan Ganda Multi-Jawaban (Checkbox)
-                    if (isCheckboxQuestion) {
-                        let cbEntry = parsedEntries.find(e => !e.consumed && e.qNum === qNum)
-                                   || parsedEntries.find(e => !e.consumed);
-                        currentAuditLog = currentAuditLog.filter(item => item.qNum !== qNum);
-
-                        if (cbEntry) {
-                            cbEntry.consumed = true;
-                            let rawVal = stripMarkdownFormatting(cbEntry.content || cbEntry.cleanContent || "");
-                            let parts = rawVal.includes('|')
-                                ? rawVal.split('|').map(s => s.trim()).filter(Boolean)
-                                : (rawVal.includes(';')
-                                    ? rawVal.split(';').map(s => s.trim()).filter(Boolean)
-                                    : (/^[a-zA-Z](?:\s*,\s*[a-zA-Z])+$/.test(rawVal)
-                                        ? rawVal.split(',').map(s => s.trim()).filter(Boolean)
-                                        : [rawVal]));
-
-                            let selectedCount = 0;
-                            let minScore = 100;
-                            let pickedTexts = [];
-
-                            parts.forEach(partStr => {
-                                let m = findBestNormalOption(optionList, partStr);
-                                if (m && m.status !== "FAILED" && m.node && m.radioBtn) {
-                                    selectedCount++;
-                                    minScore = Math.min(minScore, m.matchScore);
-                                    pickedTexts.push(m.cleanedText || m.letter);
-                                    let opt = m.node;
-                                    opt.classList.remove('lms-solver-highlight-review', 'lms-solver-highlight-selected');
-                                    opt.classList.add(m.status === "NEEDS_REVIEW" ? 'lms-solver-highlight-review' : 'lms-solver-highlight-selected');
-                                    opt.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge').forEach(b => b.remove());
-                                    let badge = document.createElement('span');
-                                    badge.className = m.status === "NEEDS_REVIEW" ? 'lms-solver-review-badge' : 'lms-solver-auto-badge';
-                                    badge.innerText = m.status === "NEEDS_REVIEW" ? `CEK ULANG (${m.matchScore}%)` : 'AUTO-FILLED';
-                                    (opt.querySelector('div[data-region="answer-label"]') || opt).appendChild(badge);
-                                    triggerClickFx(m.radioBtn, m.status === "NEEDS_REVIEW" ? '#FFDE59' : '#22C55E');
-                                    if (!m.radioBtn.checked) m.radioBtn.click();
-                                }
-                            });
-
-                            if (selectedCount === 0) {
-                                currentAuditLog.push({
-                                    qNum: qNum,
-                                    status: "FAILED",
-                                    score: 0,
-                                    selectedLetter: "-",
-                                    selectedText: "-",
-                                    targetInput: rawVal,
-                                    reason: "Tidak ada opsi checkbox yang cocok."
-                                });
-                            } else if (minScore < 75 || selectedCount < parts.length) {
-                                currentAuditLog.push({
-                                    qNum: qNum,
-                                    status: "NEEDS_REVIEW",
-                                    score: minScore,
-                                    selectedLetter: "-",
-                                    selectedText: pickedTexts.join(' | '),
-                                    targetInput: rawVal,
-                                    reason: `${selectedCount}/${parts.length} opsi checkbox cocok (skor min ${minScore}%).`
-                                });
-                            }
-                            showLmsHud("AUTO-FILL INJECTOR", `Soal Checkbox No. ${qNum}: ${selectedCount} opsi dipilih!`, percent);
-                        } else {
-                            currentAuditLog.push({
-                                qNum: qNum,
-                                status: "FAILED",
-                                score: 0,
-                                selectedLetter: "-",
-                                selectedText: "-",
-                                targetInput: "(Tidak ada input)",
-                                reason: "Tidak ditemukan jawaban untuk soal checkbox ini."
-                            });
-                        }
-                        chrome.storage.local.set({ injectAuditLog: currentAuditLog });
+                            domVerifiedPassed: 0,
+                            domVerifiedTotal: 0,
+                            subTotal: 0,
+                            subFilled: 0,
+                            skippedDetails: [{ label: `No. ${qNum}`, questionNo: qNum, reason: "Kolom atau teks isian kosong." }]
+                        };
                         return;
                     }
 
-                    let bestMatch = null;
-                    let matchedEntry = null;
+                    dispatchFullDomEvents(inp, 'text', val);
+                    inp.classList.remove('lms-solver-highlight-review');
+                    inp.classList.add('lms-solver-highlight-selected');
+                    triggerClickFx(inp, item.isManualOverride ? '#818CF8' : '#22C55E');
 
-                    // Cara 1: Cek unconsumed entry yang memiliki nomor soal sama persis (entry.qNum === qNum)
-                    let candidateEntry = parsedEntries.find(e => !e.consumed && e.qNum === qNum);
-                    if (candidateEntry) {
-                        let match = findBestNormalOption(optionList, candidateEntry.content);
-                        if (match && match.status !== "FAILED") {
-                            bestMatch = match;
-                            matchedEntry = candidateEntry;
-                            candidateEntry.consumed = true;
-                        }
+                    if (item.questionEl) {
+                        item.questionEl.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge').forEach(b => b.remove());
+                        const badge = document.createElement('span');
+                        badge.className = 'lms-solver-auto-badge';
+                        badge.innerText = item.isManualOverride ? 'MANUAL' : 'AUTO-FILLED';
+                        (inp.parentElement || item.questionEl).appendChild(badge);
                     }
 
-                    // Cara 2: Jika Cara 1 tidak cocok atau FAILED (misal penomoran bergeser akibat soal beranak),
-                    // cari di SELURUH unconsumed entries yang cocok
-                    if (!bestMatch) {
-                        let topCandidate = null;
-                        let topEntry = null;
-                        for (let entry of parsedEntries) {
-                            if (entry.consumed) continue;
-                            let match = findBestNormalOption(optionList, entry.content);
-                            if (match && match.status === "VALID") {
-                                bestMatch = match;
-                                matchedEntry = entry;
-                                entry.consumed = true;
-                                break;
-                            } else if (match && match.status === "NEEDS_REVIEW") {
-                                if (!topCandidate || match.matchScore > topCandidate.matchScore) {
-                                    topCandidate = match;
-                                    topEntry = entry;
-                                }
+                    const rec = {
+                        questionNo: qNum,
+                        type: "essay",
+                        outcome: item.isManualOverride ? "MANUAL_OVERRIDE" : "AUTO_VALID",
+                        navColor: "valid",
+                        score: item.score || 100,
+                        domVerifiedPassed: 1,
+                        domVerifiedTotal: 1,
+                        subTotal: 0,
+                        subFilled: 0,
+                        skippedDetails: []
+                    };
+                    sessionStats.questions[qNum] = rec;
+                    applyQuizNavColors(sessionStats);
+
+                    pageVerificationPromises.push(new Promise(resolve => {
+                        setTimeout(() => {
+                            const ok = String(inp.value || '').trim() === val;
+                            rec.domVerifiedPassed = ok ? 1 : 0;
+                            resolve(ok);
+                        }, 150);
+                    }));
+
+                    showLmsHud("INJECTOR AKTIF", `Soal Isian No. ${qNum} -> "${val}" terisi!`, percent, "INJECTING");
+                    return;
+                }
+
+                // 5. Eksekusi Checkbox Multi-pilih
+                if (item.type === 'multi') {
+                    const selectedSet = new Set((item.selectedOptions || []).map(o => o.inputEl));
+                    if (selectedSet.size === 0) {
+                        pageSkippedCount++;
+                        sessionStats.questions[qNum] = {
+                            questionNo: qNum,
+                            type: "multi",
+                            outcome: "SKIPPED_FAILED",
+                            score: 0,
+                            domVerifiedPassed: 0,
+                            domVerifiedTotal: 0,
+                            subTotal: 0,
+                            subFilled: 0,
+                            skippedDetails: [{ label: `No. ${qNum}`, questionNo: qNum, reason: "Tidak ada opsi checkbox terpilih." }]
+                        };
+                        return;
+                    }
+
+                    // Pastikan checkbox yang tidak termasuk pilihan dilepas jika sebelumnya tercentang
+                    (item.availableOptions || []).forEach(opt => {
+                        if (opt.inputEl && !selectedSet.has(opt.inputEl) && opt.inputEl.checked) {
+                            dispatchFullDomEvents(opt.inputEl, 'uncheck');
+                            if (opt.node) {
+                                opt.node.classList.remove('lms-solver-highlight-selected', 'lms-solver-highlight-review');
+                                opt.node.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge').forEach(b => b.remove());
                             }
                         }
-                        if (!bestMatch && topCandidate) {
-                            bestMatch = topCandidate;
-                            matchedEntry = topEntry;
-                            topEntry.consumed = true;
+                    });
+
+                    (item.selectedOptions || []).forEach(sel => {
+                        if (!sel.inputEl) return;
+                        dispatchFullDomEvents(sel.inputEl, 'check');
+                        if (sel.node) {
+                            sel.node.classList.remove('lms-solver-highlight-review');
+                            sel.node.classList.add('lms-solver-highlight-selected');
+                            sel.node.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge').forEach(b => b.remove());
+                            const badge = document.createElement('span');
+                            badge.className = 'lms-solver-auto-badge';
+                            badge.innerText = item.isManualOverride ? 'MANUAL' : 'AUTO-FILLED';
+                            (sel.node.querySelector('div[data-region="answer-label"]') || sel.node).appendChild(badge);
                         }
-                    }
+                        triggerClickFx(sel.inputEl, item.isManualOverride ? '#818CF8' : '#22C55E');
+                    });
 
-                    // Pastikan tidak ada data ganda untuk qNum ini di audit log
-                    currentAuditLog = currentAuditLog.filter(item => item.qNum !== qNum);
+                    const totalExpected = item.selectedOptions.length;
+                    const rec = {
+                        questionNo: qNum,
+                        type: "multi",
+                        outcome: item.isManualOverride ? "MANUAL_OVERRIDE" : "AUTO_VALID",
+                        navColor: "valid",
+                        score: item.score || 100,
+                        domVerifiedPassed: totalExpected,
+                        domVerifiedTotal: totalExpected,
+                        subTotal: 0,
+                        subFilled: 0,
+                        skippedDetails: []
+                    };
+                    sessionStats.questions[qNum] = rec;
+                    applyQuizNavColors(sessionStats);
 
-                    if (bestMatch && bestMatch.status === "VALID" && bestMatch.node) {
-                        let opt = bestMatch.node;
-                        let radioBtn = bestMatch.radioBtn;
+                    pageVerificationPromises.push(new Promise(resolve => {
+                        setTimeout(() => {
+                            const passed = (item.selectedOptions || []).filter(s => s.inputEl && s.inputEl.checked).length;
+                            rec.domVerifiedPassed = passed;
+                            resolve(passed === totalExpected);
+                        }, 150);
+                    }));
 
-                        // Bersihkan kelas highlight & badge review sebelumnya jika ada
-                        opt.classList.remove('lms-solver-highlight-review');
-                        opt.classList.add('lms-solver-highlight-selected');
+                    showLmsHud("INJECTOR AKTIF", `Soal Multi No. ${qNum}: ${totalExpected} opsi tercentang!`, percent, "INJECTING");
+                    return;
+                }
 
-                        let oldBadges = opt.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge');
-                        oldBadges.forEach(b => b.remove());
+                // 6. Eksekusi Pilihan Ganda Tunggal / True-False
+                const chosen = item.selectedOptions && item.selectedOptions[0] ? item.selectedOptions[0] : null;
+                if (!chosen || !chosen.inputEl) {
+                    pageSkippedCount++;
+                    sessionStats.questions[qNum] = {
+                        questionNo: qNum,
+                        type: item.type,
+                        outcome: "SKIPPED_FAILED",
+                        score: 0,
+                        domVerifiedPassed: 0,
+                        domVerifiedTotal: 0,
+                        subTotal: 0,
+                        subFilled: 0,
+                        skippedDetails: [{ label: `No. ${qNum}`, questionNo: qNum, reason: "Opsi tidak valid." }]
+                    };
+                    return;
+                }
 
-                        let badge = document.createElement('span');
-                        badge.className = 'lms-solver-auto-badge';
-                        badge.innerText = 'AUTO-FILLED';
-                        let labelContainer = opt.querySelector('div[data-region="answer-label"]') || opt;
-                        labelContainer.appendChild(badge);
+                dispatchFullDomEvents(chosen.inputEl, 'check');
+                if (chosen.node) {
+                    chosen.node.classList.remove('lms-solver-highlight-review');
+                    chosen.node.classList.add('lms-solver-highlight-selected');
+                    chosen.node.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge').forEach(b => b.remove());
+                    const badge = document.createElement('span');
+                    badge.className = 'lms-solver-auto-badge';
+                    badge.innerText = item.isManualOverride ? 'MANUAL' : 'AUTO-FILLED';
+                    (chosen.node.querySelector('div[data-region="answer-label"]') || chosen.node).appendChild(badge);
+                }
+                triggerClickFx(chosen.inputEl, item.isManualOverride ? '#818CF8' : '#22C55E');
 
-                        triggerClickFx(radioBtn || opt, '#22C55E');
-                        if (radioBtn && !radioBtn.checked) {
-                            radioBtn.click();
-                        }
+                const rec = {
+                    questionNo: qNum,
+                    type: item.type,
+                    outcome: item.isManualOverride ? "MANUAL_OVERRIDE" : "AUTO_VALID",
+                    navColor: "valid",
+                    score: item.score || 100,
+                    domVerifiedPassed: 1,
+                    domVerifiedTotal: 1,
+                    subTotal: 0,
+                    subFilled: 0,
+                    skippedDetails: []
+                };
+                sessionStats.questions[qNum] = rec;
+                applyQuizNavColors(sessionStats);
 
-                        showLmsHud("AUTO-FILL INJECTOR", `Soal No. ${qNum} -> "${bestMatch.cleanedText}" Terpilih! (${bestMatch.matchScore}%)`, percent);
-                    } else if (bestMatch && bestMatch.status === "NEEDS_REVIEW" && bestMatch.node) {
-                        let opt = bestMatch.node;
-                        let radioBtn = bestMatch.radioBtn;
+                pageVerificationPromises.push(new Promise(resolve => {
+                    setTimeout(() => {
+                        const ok = Boolean(chosen.inputEl && chosen.inputEl.checked === true);
+                        rec.domVerifiedPassed = ok ? 1 : 0;
+                        resolve(ok);
+                    }, 150);
+                }));
 
-                        // Highlight kuning/amber untuk peninjauan
-                        opt.classList.remove('lms-solver-highlight-selected');
-                        opt.classList.add('lms-solver-highlight-review');
+                showLmsHud("INJECTOR AKTIF", `Soal No. ${qNum} -> "${chosen.text}" terisi!`, percent, "INJECTING");
+            }, currentDelay);
 
-                        let oldBadges = opt.querySelectorAll('.lms-solver-auto-badge, .lms-solver-review-badge');
-                        oldBadges.forEach(b => b.remove());
-
-                        let badge = document.createElement('span');
-                        badge.className = 'lms-solver-review-badge';
-                        badge.innerText = `CEK ULANG (${bestMatch.matchScore}%)`;
-                        let labelContainer = opt.querySelector('div[data-region="answer-label"]') || opt;
-                        labelContainer.appendChild(badge);
-
-                        triggerClickFx(radioBtn || opt, '#FFDE59');
-                        if (radioBtn && !radioBtn.checked) {
-                            radioBtn.click();
-                        }
-
-                        currentAuditLog.push({
-                            qNum: qNum,
-                            status: "NEEDS_REVIEW",
-                            score: bestMatch.matchScore,
-                            selectedLetter: bestMatch.letter || "-",
-                            selectedText: bestMatch.cleanedText || "",
-                            targetInput: matchedEntry ? matchedEntry.content : (candidateEntry ? candidateEntry.content : ""),
-                            reason: `Skor kecocokan ${bestMatch.matchScore}% (< 75%). Opsi terbaik dipilih.`
-                        });
-
-                        showLmsHud("AUTO-FILL INJECTOR", `Soal No. ${qNum} -> Perlu Cek Ulang (${bestMatch.matchScore}%)!`, percent);
-                    } else {
-                        // Status FAILED (< 45% atau tidak ada opsi)
-                        currentAuditLog.push({
-                            qNum: qNum,
-                            status: "FAILED",
-                            score: bestMatch ? bestMatch.matchScore : 0,
-                            selectedLetter: "-",
-                            selectedText: "-",
-                            targetInput: candidateEntry ? candidateEntry.content : "(Tidak ada input cocok)",
-                            reason: "Tidak ada opsi yang cukup cocok (< 45%). Opsi dilewati."
-                        });
-
-                        console.log(`[LMS Auto-Solver] Soal ${qNum} tidak menemukan opsi yang cocok (< 45%).`);
-                        showLmsHud("AUTO-FILL INJECTOR", `Soal No. ${qNum}: Dilewati (Tidak Cocok)!`, percent);
-                    }
-
-                    // Simpan akumulasi audit log ke local storage
-                    chrome.storage.local.set({ injectAuditLog: currentAuditLog });
-                }, currentDelay);
-
-                currentDelay += 750;
-            }
+            currentDelay += 420;
         });
 
-        // 4. NAVIGASI: Setelah semua sub-soal/soal pada halaman tersebut selesai dijawab
-        registerTimer(() => {
-            // Simpan indeks entry yang sudah terkonsumsi untuk halaman berikutnya
-            let consumedIndexes = parsedEntries.filter(e => e.consumed).map(e => e.index);
-            chrome.storage.local.set({ 
-                consumedEntryIndexes: consumedIndexes,
-                injectAuditLog: currentAuditLog
-            });
+        // 7. Setelah semua soal pada halaman aktif dieksekusi & Post-Inject DOM Verification selesai
+        registerTimer(async () => {
+            await Promise.all(pageVerificationPromises);
 
-            let nextBtn = findNextPageButton();
-            if (nextBtn) {
-                showLmsHud("AUTO-FILL INJECTOR", "Semua soal terisi! Menuju halaman berikutnya...", 92);
-                
-                animateNextButtonClick(nextBtn, () => {
-                    nextBtn.click();
-                });
-            } else {
-                chrome.storage.local.set({ isAutoFilling: false });
-                chrome.storage.local.remove(['savedAnswers', 'consumedEntryIndexes', 'isAutoFilling']);
-                let issues = currentAuditLog.filter(it => it.status === "NEEDS_REVIEW" || it.status === "FAILED");
-                if (issues.length > 0) {
-                    showLmsHud("AUTO-FILL SELESAI!", `Selesai! Catatan: Ada ${issues.length} soal butuh cek ulang. Buka ekstensi!`, 100, "SELESAI");
-                } else {
-                    showLmsHud("AUTO-FILL SELESAI!", "Semua halaman selesai diisi 100%! Silakan klik 'Finish attempt'.", 100, "SELESAI");
-                }
-                removeLmsHud(4000);
+            sessionStats.updatedAt = Date.now();
+            const nextBtn = findNextPageButton();
+            const finishBtn = findFinishAttemptButton();
+            const isFinalPage = Boolean(finishBtn) || !nextBtn;
+
+            if (isFinalPage) {
+                sessionStats.completedAt = Date.now();
             }
-        }, currentDelay + 600);
+
+            const summarySnapshot = buildSessionSummarySnapshot(sessionStats);
+            applyQuizNavColors(sessionStats);
+
+            chrome.storage.local.set({
+                injectSessionStats: sessionStats,
+                injectAuditLog: currentAuditLog,
+                lastInjectSummary: summarySnapshot,
+                isAutoFilling: !isFinalPage
+            }, () => {
+                if (!isFinalPage && nextBtn) {
+                    // KASUS A: BUKAN HALAMAN AKHIR -> Langsung lanjut otomatis sampai halaman terakhir
+                    showLmsHud("INJECTOR AKTIF", "Halaman selesai diproses! Menuju halaman berikutnya...", 95, "NEXT PAGE");
+                    animateNextButtonClick(nextBtn, () => {
+                        nextBtn.click();
+                    });
+                } else {
+                    // KASUS B: HALAMAN AKHIR (JANGAN KLIK FINISH ATTEMPT OTOMATIS -> BUKA TAHAP 2C)
+                    chrome.storage.local.set({ isAutoFilling: false });
+                    removeLmsHud(250);
+                    showInPageInjectStatsModal(summarySnapshot);
+                }
+            });
+        }, currentDelay + 280);
+    });
+}
+
+function autoFillAndNext() {
+    chrome.storage.local.get(['savedAnswers'], (data) => {
+        if (data.savedAnswers) {
+            showInPageVerificationModal(data.savedAnswers);
+        } else {
+            showInPagePasteModal();
+        }
     });
 }
 

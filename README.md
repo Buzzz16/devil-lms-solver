@@ -1,37 +1,51 @@
-# LMS QUIZ SOLVER (v2.8.8)
-### *Solusi Kuis Sat-Set, Otomatis, & Cerdas untuk LMS Telkom University*
+# LMS QUIZ SOLVER (v2.8.8.8)
+### *Solusi Kuis Sat-Set, Zero False Positive, & Cerdas untuk LMS Telkom University*
 
-**LMS QUIZ Solver** adalah ekstensi browser Google Chrome (Manifest V3) yang dirancang untuk mengotomatisasi seluruh alur pengerjaan kuis di portal Learning Management System (LMS Moodle) Telkom University (`https://lms.telkomuniversity.ac.id/mod/quiz/*`). 
+**LMS QUIZ Solver** adalah ekstensi browser Google Chrome (Manifest V3) yang dirancang untuk mengotomatisasi seluruh alur pengerjaan kuis di portal Learning Management System (LMS Moodle) Telkom University (`https://lms.telkomuniversity.ac.id/mod/quiz/*`), serta mendukung pengujian lokal pada `http://localhost:8000/mod/quiz/*`.
 
-Ekstensi ini menghubungkan kuis LMS dengan kecerdasan buatan (AI) seperti **ChatGPT, Claude, atau Gemini** secara *seamless* tanpa perlu copy-paste manual satu per satu nomor soal. Dilengkapi dengan antarmuka modern bertema **Neo-Brutalism "Tuckii"** yang seragam antara popup ekstensi dan *in-page overlay* (menggunakan font **Plus Jakarta Sans** & **JetBrains Mono** serta ikon vektor SVG murni), generator dokumen otomatis (.DOCX & .PDF), serta sistem *fuzzy matching* canggih untuk pengisian jawaban dengan akurasi tinggi.
+Ekstensi ini menghubungkan kuis LMS dengan kecerdasan buatan (AI) seperti **ChatGPT, Claude, atau Gemini** secara *seamless* tanpa perlu copy-paste manual satu per satu nomor soal. Dilengkapi antarmuka **Neo-Brutalism "Tuckii"** yang seragam antara popup ekstensi dan *in-page overlay* (font **Plus Jakarta Sans** & **JetBrains Mono**, 100% ikon vektor SVG tanpa emoji), generator dokumen otomatis (`.DOCX` & `.PDF`), serta mesin pencocokan **Zero False Positive** (`matcher.js`) dengan verifikasi *Dry-Run* sebelum eksekusi.
 
 ---
 
 ## DAFTAR ISI
 
-1. [Fitur-Fitur Utama (Apa Saja yang Bisa Dilakukan Ekstensi Ini?)](#fitur-fitur-utama)
-2. [Pembaruan Terbaru (v2.8.8)](#pembaruan-terbaru-v288)
-3. [Panduan Instalasi Ekstensi](#-panduan-instalasi-ekstensi)
-4. [Panduan Penggunaan Runut (Langkah Demi Langkah)](#-panduan-penggunaan-runut-langkah-demi-langkah)
-5. [Cheatsheet Format Jawaban AI (Penting!)](#-cheatsheet-format-jawaban-ai)
-6. [Tips & Trik Agar Akurasi 100%](#-tips--trik-agar-akurasi-100)
-7. [Troubleshooting & Pemecahan Masalah](#-troubleshooting--pemecahan-masalah)
-8. [Struktur Berkas & Teknologi](#-struktur-berkas--teknologi)
+1. [Pembaruan Terbaru (v2.8.8.8)](#pembaruan-terbaru-v2888)
+2. [Fitur-Fitur Utama](#fitur-fitur-utama)
+3. [Panduan Instalasi Ekstensi](#panduan-instalasi-ekstensi)
+4. [Panduan Penggunaan Runut (Langkah Demi Langkah)](#panduan-penggunaan-runut-langkah-demi-langkah)
+5. [Cheatsheet Format Jawaban AI](#cheatsheet-format-jawaban-ai)
+6. [Tips & Trik Agar Akurasi 100%](#tips--trik-agar-akurasi-100)
+7. [Troubleshooting & Pemecahan Masalah](#troubleshooting--pemecahan-masalah)
+8. [Struktur Berkas & Teknologi](#struktur-berkas--teknologi)
 
 ---
 
-## Pembaruan Terbaru (v2.8.8)
+## Pembaruan Terbaru (v2.8.8.8)
 
-- **Deteksi Cerdas Huruf Opsi (`a, b, c, d`) & Prompt AI Adaptif:**
-  - Hasil salinan soal kini hanya menampilkan huruf `a.`, `b.`, `c.` jika di halaman LMS memang terdapat label huruf opsi. Pada soal tanpa huruf opsi (seperti **True/False** atau pilihan ganda tanpa penomoran), teks opsi langsung disalin sebagai daftar (`- True`, `- False`) dan prompt AI otomatis menyesuaikan.
-  - Skoring Auto-Fill pada opsi tanpa huruf opsi dinilai **100% dari kecocokan teks** (bebas dari penalti `CEK ULANG (50%)`).
-- **UI In-Page Overlay Seragam dengan Popup Ekstensi (Tuckii Neo-Brutalism):**
-  - Seluruh modal overlay di layar web, floating pill, menu cepat, dan toast kini menggunakan desain folder-tab yang identik dengan popup ekstensi, font **Plus Jakarta Sans** & **JetBrains Mono**, serta **100% ikon vektor SVG** (tanpa emoji).
-  - Dilengkapi **3 Mode Switcher Tabs** langsung di dalam overlay web (`01. Scrape`, `02. Injector`, `03. Review`) sehingga fitur **Scrape Hasil Jawaban** juga dapat dijalankan langsung dari layar web maupun floating launcher.
-- **Perbaikan Scrape Hasil Jawaban & Modal Laporan Lengkap:**
-  - Mendukung ekstraksi penuh untuk **Soal Menjodohkan** (format 1 baris `|`), **Soal Checkbox multi-jawaban** (mengambil seluruh opsi benar sekaligus), serta **True/False yang salah dijawab** (bersih tanpa tanda kutip/titik).
-  - **Kunci Singkat** menggunakan teks murni tanpa huruf opsi agar tetap akurat 100% meski Moodle mengacak urutan opsi pada percobaan berikutnya.
-  - Tombol **Laporan** kini membuka **Modal Laporan Hasil Kuis** dengan pratinjau rapi dan 4 opsi ekspor: **Salin Laporan**, **Unduh .PDF**, **Unduh .DOCX**, dan **Unduh .TXT**.
+- **Arsitektur Zero False Positive & Modul `matcher.js` Terpisah:**
+  - **Pre-Sanitizer & Dual Parser**: Membuang noise Markdown dan kalimat basa-basi AI secara otomatis; mendukung input **JSON terstruktur** (termasuk blok ```` ```json ```` & toleransi *trailing comma*) serta *fallback* ke parser teks bernomor.
+  - **Text-First Scoring (`80% teks + 20% huruf`)**: Mengutamakan kecocokan isi teks jawaban dibanding huruf opsi (`100%` teks pada opsi tanpa huruf seperti True/False).
+  - **Conflict Guard & Margin Threshold (`delta < 0.15`)**: Jika huruf opsi AI bentrok dengan isi teks opsi lain, atau selisih skor kandidat #1 dan #2 terlalu tipis (`< 15%`), status diturunkan ke **Kuning (Perlu Cek)** dan **tidak dicentang otomatis**.
+  - **Penalti Negasi & Angka**: Mendeteksi kontradiksi kata negasi kritis (`tidak`, `bukan`, `kecuali`, `tanpa`, `not`, `except`, dll.) dan perbedaan nominal angka.
+  - **Tanpa Blind Fallback Lintas Nomor**: Nomor soal yang tidak ada pada output AI wajib berstatus **Merah (Skip)** dan tidak pernah mengambil jawaban nomor lain.
+- **Alur Injector 3 Tahap (2A -> 2B -> 2C) dengan Dry-Run Verification:**
+  - **Tahap 2A (Input Jawaban AI)**: Dilengkapi indikator *live parser* real-time (`X Soal Terbaca`), atribut anti-Grammarly pada textarea, panduan **Contoh Format** *collapsible*, dan tombol **Verifikasi Jawaban** (tanpa mutasi DOM kuis).
+  - **Tahap 2B (Verifikasi Seluruh Soal dalam Grid Dinamis 2–5 Kolom)**:
+    - Mencocokkan jawaban AI langsung terhadap **seluruh soal hasil scraping sebelumnya** (lintas halaman), tidak terbatas pada halaman yang sedang dibuka.
+    - Grid kolom otomatis menyesuaikan jumlah soal (`<= 10` = 2 kolom, `<= 15` = 3 kolom, `<= 20` = 4 kolom, `>= 21` = 5 kolom).
+    - Tampilan kartu super ringkas hanya menampilkan checkbox, nomor soal, huruf opsi (`a.`/`b.`/`c.`/`d.` jika ada), dan potongan jawaban; validitas dibedakan langsung melalui warna (**Hijau** Valid, **Kuning** Perlu Cek, **Merah** Gagal/Skip, **Ungu** Koreksi Manual).
+    - **Click-to-Edit**: Klik kartu mana pun untuk membuka panel koreksi manual (`<select>`, checkbox multi-opsi, dropdown sub-soal matching, atau input isian) serta tombol **Ke Soal**.
+    - Toggle **Lewati soal yang sudah terisi** (aktif default) dan tombol **Inject Jawaban**.
+  - **Auto-Start dari Soal No. 1 & Post-Inject DOM Verification**:
+    - Apa pun halaman yang sedang terbuka saat **Inject Jawaban** diklik, ekstensi otomatis kembali ke **Soal No. 1** (`#quiznavbutton1`), mengeksekusi hanya item tercentang, memicu event DOM lengkap + verifikasi simpan DOM (`150 ms`), dan langsung berlanjut otomatis sampai halaman akhir.
+  - **Tahap 2C (Statistik & Summary Hasil Inject Otomatis di Halaman Akhir)**:
+    - Saat mencapai halaman akhir (mendeteksi tombol *Finish attempt / Selesai* di bawah form — tidak pernah diklik otomatis), floating modal otomatis membuka ringkasan KPI, 4 status (`Auto-Valid`, `Koreksi Manual`, `Di-skip / Gagal`, `Sudah Terisi`), rata-rata *confidence*, status *Post-Inject DOM Verification*, breakdown per tipe soal, durasi sesi, daftar *chip* soal terlewat, tombol **Tutup & Sorot Tombol Finish**, serta **Reset Sesi**.
+- **Pewarnaan Sidebar Quiz Navigation Moodle (`#mod_quiz_navblock .qnbutton`)**:
+  - Tombol nomor soal `#quiznavbutton1..N` di sidebar Moodle otomatis diwarnai persisten lintas halaman sesuai hasil inject: **Hijau** (Valid / Manual / Sudah Terisi), **Kuning** (Perlu Cek), dan **Merah** (Gagal / Skip).
+- **Akses Statistik di Bagian Atas Popup (`#btnInjectStats`)**:
+  - Tombol ikon grafik di `.top-action-bar` popup selalu tersedia begitu terdapat data sesi inject, menampilkan ringkasan yang sinkron dengan Tahap 2C serta tombol cepat **Buka di Halaman LMS**, **Salin Nomor Terlewat**, dan **Reset Sesi**.
+- **Pembaruan v2.8.8 Sebelumnya Tetap Terjaga**:
+  - Deteksi cerdas huruf opsi & prompt AI adaptif, mode 3 tab (`01. Scrape`, `02. Injector`, `03. Review`), ekspor `.PDF`/`.DOCX`/`.ZIP`, serta Modal Laporan Hasil Review (`.PDF`/`.DOCX`/`.TXT`/Salin).
 
 ---
 
@@ -159,28 +173,27 @@ Setelah scraping halaman terakhir selesai, **pop-up modal bergaya Neo-Brutalism 
 - **Jika memakai file (.DOCX / .PDF)**: Unggah (*attach*) file `.docx` atau `.pdf` yang tadi diunduh, lalu kirim ke AI.
 - Salin seluruh teks jawaban yang diberikan oleh AI.
 
-### 5. Tahap 5: Menempelkan Jawaban di Pop-Up In-Page
+### 5. Tahap 5: Menempelkan & Memverifikasi Jawaban (Tahap 2A -> 2B)
 - Kembali ke tab kuis LMS Anda.
-- Segera setelah Anda menekan tombol salin atau unduh pada Tahap 3, pop-up pertama otomatis tertutup dan digantikan oleh pop-up kedua: **"🤖 INPUT JAWABAN AI"** di layar web!
-- *(Jika pop-up tertutup, Anda bisa membukanya kembali kapan saja lewat pill `[ LMS Solver ]` di pojok kanan bawah atau lewat jendela ekstensi).*
-- Klik tombol **"📋 Tempel dari Clipboard"** atau tekan `Ctrl + V` langsung di textarea.
-- Pastikan nomor soal yang tertera sesuai dengan urutan soal kuis.
+- Segera setelah Anda menyalin teks atau mengunduh file pada Tahap 3, pop-up pertama otomatis tertutup dan digantikan oleh **Tab 02. Injector (Tahap 2A: Input Jawaban AI)** di layar web.
+- *(Jika pop-up tertutup, Anda bisa membukanya kembali lewat pill `LMS Solver` di pojok kanan bawah atau dari jendela popup ekstensi).*
+- Klik tombol **Paste Clipboard** atau tekan `Ctrl + V` pada kolom input (mendukung format teks bernomor maupun JSON). Perhatikan badge live parser di pojok kanan atas (`X Soal Terbaca`).
+- Klik tombol **Verifikasi Jawaban** untuk masuk ke **Tahap 2B (Dry-Run)** — ekstensi menampilkan grid 2–5 kolom untuk **seluruh soal kuis** dengan warna status:
+  - **Hijau**: Valid dan otomatis tercentang.
+  - **Kuning**: Perlu cek ulang (tidak tercentang otomatis, tidak akan diklik).
+  - **Merah**: Gagal / tidak ada jawaban di output AI (tidak tercentang otomatis, di-skip aman).
+- Klik kartu soal mana saja bila ingin melakukan koreksi manual melalui panel editor yang muncul di bawah grid.
 
-### 6. Tahap 6: Eksekusi Auto-Fill Kuis
-- Klik tombol hijau: **"⚡ MULAI INJECT JAWABAN"**.
-- Pop-up akan otomatis tertutup dan bilah HUD aktif di pojok kanan atas.
-- **Sistem Otomatis Menavigasi**: Jika tadi scraping berhenti di halaman terakhir, ekstensi secara otomatis mengarahkan halaman kembali ke **Halaman 1** terlebih dahulu!
-- Ekstensi akan mengisi soal demi soal secara otomatis:
-  - Radio button opsi jawaban terklik.
-  - Dropdown soal beranak terpilih.
-  - Checkbox tercentang.
-  - Input isian terisi.
-- Setiap nomor yang selesai diisi akan diberi sorotan warna hijau.
-- Setelah satu halaman selesai diisi, ekstensi otomatis menekan tombol *Next page* dan melanjutkan pengisian di halaman berikutnya hingga halaman terakhir!
+### 6. Tahap 6: Eksekusi Inject Jawaban (Otomatis dari Soal No. 1)
+- Setelah verifikasi siap, klik tombol **Inject Jawaban**.
+- Pop-up langsung tertutup dan bilah HUD aktif di pojok kanan atas.
+- **Otomatis Mulai dari Soal No. 1**: Apa pun halaman yang sedang terbuka, ekstensi otomatis mengarahkan ke **Halaman 1** (`#quiznavbutton1`), mengisi seluruh soal tercentang (termasuk koreksi manual), mewarnai tombol **Quiz Navigation** di sidebar (Hijau / Kuning / Merah), dan lanjut otomatis antar halaman hingga halaman terakhir.
 
-### 7. Tahap 7: Review & Selesaikan Kuis
-- Setelah semua halaman selesai, periksa kembali soal yang diberi tanda kuning (tag **CEK ULANG** jika ada).
-- Klik tombol **"Finish attempt..."** dan **"Submit all and finish"** pada halaman kuis Moodle.
+### 7. Tahap 7: Statistik Akhir (Tahap 2C) & Selesaikan Kuis
+- Saat mencapai halaman terakhir (tombol *Finish attempt / Selesai* terdeteksi di bawah form), ekstensi **tidak mengklik Finish secara otomatis**, melainkan langsung menampilkan **Tahap 2C (Statistik Hasil Inject)**.
+- Periksa KPI progress, 4 status ringkasan, dan daftar *chip* nomor soal terlewat (klik *chip* untuk langsung melompat ke soal terkait).
+- Jika semua sudah beres, klik **Tutup & Sorot Tombol Finish**, lalu klik tombol **"Finish attempt..."** dan **"Submit all and finish"** pada Moodle.
+- Ringkasan statistik sesi yang sama juga dapat diakses ulang kapan saja dari tombol grafik di bagian atas jendela popup ekstensi.
 
 ### 8. Tahap 8: Scraping Review Kuis (Membuat Bank Soal / Kunci Jawaban)
 - Setelah kuis disubmit dan Anda berada di halaman review (`review.php`):
@@ -247,10 +260,11 @@ Proyek ini dibangun murni menggunakan teknologi web modern native tanpa ketergan
 
 ```
 LMS-Auto-Solver-v2.7/
-├── manifest.json              # Konfigurasi ekstensi Chrome Manifest V3 (v2.8)
-├── content.js                 # Content script: Scraper, In-Page Modals, Auto-Fill, DOM Engine
+├── manifest.json              # Konfigurasi ekstensi Chrome Manifest V3 (v2.8.8.8)
+├── matcher.js                 # Dual Parser (JSON + Teks) & Text-First Matcher (Zero False Positive)
+├── content.js                 # Content script: Scraper, Dry-Run Planner, 3-Stage Modal, DOM Executor
 ├── popup.html                 # UI Jendela ekstensi popup (Neo-Brutalism Tuckii style)
-├── popup.js                   # Controller popup, event handling, confetti visual fx
+├── popup.js                   # Controller popup, live parser badge, synced stats modal
 ├── README.md                  # Dokumentasi lengkap proyek
 ├── asset/                     # Ikon ekstensi & aset visual SVG
 │   ├── devil-svgrepo-com.svg
@@ -264,8 +278,8 @@ LMS-Auto-Solver-v2.7/
 ```
 
 - **Manifest Version**: 3
-- **CSS Styling**: Neo-Brutalism "Tuckii" Palette (`#FFDE59`, `#4ADE80`, `#818CF8`, `#FF6B8B`, border 2.5px solid black, hard drop-shadows).
-- **Matching Algorithm**: Levenshtein Distance & Sørensen-Dice Coefficient Tokenizer.
+- **CSS Styling**: Neo-Brutalism "Tuckii" Palette (`#FFDE59`, `#4ADE80`, `#818CF8`, `#FF6B8B`, border 2.5px solid black, hard drop-shadows), font **Plus Jakarta Sans** & **JetBrains Mono**, 100% ikon vektor SVG.
+- **Matching Algorithm**: Text-First Scorer (`80% teks + 20% huruf`), Word-Jaccard + Levenshtein, Conflict Guard, Margin Threshold (`delta < 0.15`), dan Penalti Negasi/Angka.
 - **Image Extraction**: Native DOM Image Sampling, Canvas 2D Context, & Fetch API with Session Credentials.
 
 ---
