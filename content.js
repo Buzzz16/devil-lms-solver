@@ -1854,7 +1854,7 @@ function showLmsHud(title, message, progressPercent = null, badgeText = "AUTO-RU
         let msgEl = document.getElementById('lms-hud-msg');
         if (msgEl) msgEl.innerText = message;
     }
-    
+
     let badge = document.getElementById('lms-hud-status');
     if (badge && badgeText) {
         badge.innerText = badgeText;
@@ -2667,7 +2667,7 @@ async function generateReviewPdfDocument(reviewData) {
                             const imgX = margin + (contentWidth - imgW) / 2;
                             doc.addImage(compat.dataUrl, compat.format, imgX, y, imgW, imgH);
                             y += imgH + 4;
-                        } catch (e) {}
+                        } catch (e) { }
                     }
                 }
             }
@@ -2865,7 +2865,7 @@ async function generateReviewDocxDocument(reviewData) {
                                 })
                             );
                         }
-                    } catch (e) {}
+                    } catch (e) { }
                 }
             }
         }
@@ -2955,7 +2955,7 @@ function buildInPageModalShell(activeMode, bodyHtml, footerHtml = "", modalExtra
     let devilIcon = '';
     try {
         devilIcon = chrome.runtime.getURL('asset/devil-svgrepo-com.svg');
-    } catch (e) {}
+    } catch (e) { }
 
     const isReviewPage = window.location.href.includes('review.php');
     const isAttemptPage = window.location.href.includes('attempt.php');
@@ -3492,33 +3492,33 @@ function getVerificationGridColumns(totalCount) {
 
 // Helper: Cek apakah halaman aktif saat ini adalah halaman yang memuat Soal No. 1
 function isOnFirstQuestionPage() {
-    const q1Nav = document.getElementById('quiznavbutton1');
+    const q1Nav = findQuizNavButtonByNo('1')
+        || document.querySelector('#mod_quiz_navblock .qn_buttons .qnbutton[data-quiz-page="0"]');
     if (q1Nav && q1Nav.classList.contains('thispage')) return true;
     const firstQEl = document.querySelector('.que .qno');
     if (firstQEl && firstQEl.innerText.trim() === '1') return true;
     return false;
 }
 
-// Helper: Arahkan halaman ke Soal No. 1 untuk memulai inject dari awal
+// Helper: Arahkan halaman ke Soal No. 1 dengan mengklik langsung tombol navigasi soal No. 1 di #mod_quiz_navblock
 function navigateToFirstQuestionPage() {
-    const q1Btn = document.getElementById('quiznavbutton1')
-        || document.querySelector('#mod_quiz_navblock .qnbutton[data-quiz-page="0"]')
-        || document.querySelector('.qnbutton[href*="page=0"]');
+    const q1Btn = findQuizNavButtonByNo('1')
+        || document.querySelector('#mod_quiz_navblock .qn_buttons .qnbutton[data-quiz-page="0"]')
+        || document.querySelector('#mod_quiz_navblock .qn_buttons .qnbutton');
 
-    if (q1Btn && q1Btn.href && !q1Btn.href.endsWith('#') && q1Btn.href !== window.location.href) {
-        window.location.href = q1Btn.href;
-        return true;
-    }
-    if (q1Btn && q1Btn.getAttribute('href') && q1Btn.getAttribute('href').includes('attempt.php')) {
-        window.location.href = q1Btn.getAttribute('href').replace(/#.*$/, '');
-        return true;
+    if (q1Btn) {
+        if (typeof q1Btn.click === 'function') {
+            q1Btn.click();
+            return true;
+        }
+        const rawHref = q1Btn.getAttribute('href') || q1Btn.href || '';
+        if (rawHref && rawHref.includes('attempt.php')) {
+            window.location.href = rawHref.replace(/#.*$/, '');
+            return true;
+        }
     }
     if (window.location.search.includes('page=')) {
         window.location.search = window.location.search.replace(/page=\d+/, 'page=0');
-        return true;
-    }
-    if (q1Btn) {
-        q1Btn.click();
         return true;
     }
     return false;
@@ -4501,7 +4501,7 @@ function ensureFloatingPill() {
         let devilIcon = '';
         try {
             devilIcon = chrome.runtime.getURL('asset/devil-svgrepo-com.svg');
-        } catch (e) {}
+        } catch (e) { }
 
         pill.innerHTML = `
             <span class="lms-pill-logo">
@@ -4671,96 +4671,96 @@ function toggleFloatingMenu() {
 if (!window.__LMS_SOLVER_LISTENER_REGISTERED__) {
     window.__LMS_SOLVER_LISTENER_REGISTERED__ = true;
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request.action === "get_page_info") {
-        let pageType = "unknown";
-        if (window.location.href.includes("review.php")) {
-            pageType = "review";
-        } else if (window.location.href.includes("attempt.php")) {
-            pageType = "attempt";
-        } else if (window.location.href.includes("/mod/quiz/")) {
-            pageType = "quiz_home";
+        if (request.action === "get_page_info") {
+            let pageType = "unknown";
+            if (window.location.href.includes("review.php")) {
+                pageType = "review";
+            } else if (window.location.href.includes("attempt.php")) {
+                pageType = "attempt";
+            } else if (window.location.href.includes("/mod/quiz/")) {
+                pageType = "quiz_home";
+            }
+            let totalQuestions = document.querySelectorAll('.que').length;
+            sendResponse({
+                pageType: pageType,
+                url: window.location.href,
+                totalQuestions: totalQuestions,
+                isBusy: (window.__activeOperationTimers || []).length > 0
+            });
+            return true;
         }
-        let totalQuestions = document.querySelectorAll('.que').length;
-        sendResponse({
-            pageType: pageType,
-            url: window.location.href,
-            totalQuestions: totalQuestions,
-            isBusy: (window.__activeOperationTimers || []).length > 0
-        });
-        return true;
-    }
 
-    if (request.action === "start_auto_scrape") {
-        chrome.storage.local.set({ isAutoScraping: true, scrapedQuestions: "", scrapedQuestionsData: [] }, () => {
-            performScrapeStep();
-            sendResponse({ success: true, status: "started" });
-        });
-        return true;
-    } else if (request.action === "inject" || request.action === "OPEN_VERIFICATION_STEP") {
-        chrome.storage.local.get(['savedAnswers'], (data) => {
-            const ans = request.answersText || data.savedAnswers || "";
-            if (ans && window.location.href.includes('attempt.php')) {
-                showInPageVerificationModal(ans);
-                sendResponse({ success: true, status: "verification_opened" });
-            } else {
-                showInPagePasteModal();
-                sendResponse({ success: true, status: "paste_opened" });
-            }
-        });
-        return true;
-    } else if (request.action === "OPEN_INJECT_STATS_MODAL") {
-        showInPageInjectStatsModal(request.summary || null);
-        sendResponse({ success: true });
-        return true;
-    } else if (request.action === "RESET_INJECT_SESSION") {
-        resetInjectSessionStorage(() => {
-            closeInPageModals();
-            sendResponse({ success: true });
-        });
-        return true;
-    } else if (request.action === "JUMP_TO_QUESTION") {
-        if (request.questionNo) navigateToQuestionNumber(request.questionNo);
-        sendResponse({ success: true });
-        return true;
-    } else if (request.action === "cancel_operation") {
-        let result = abortCurrentOperation();
-        sendResponse(result);
-        return true;
-    } else if (request.action === "scrape_quiz_review") {
-        (async () => {
-            try {
-                let result = await scrapeQuizReview();
-                if (result && result.success) {
-                    chrome.storage.local.set({ lastReviewResult: result });
+        if (request.action === "start_auto_scrape") {
+            chrome.storage.local.set({ isAutoScraping: true, scrapedQuestions: "", scrapedQuestionsData: [] }, () => {
+                performScrapeStep();
+                sendResponse({ success: true, status: "started" });
+            });
+            return true;
+        } else if (request.action === "inject" || request.action === "OPEN_VERIFICATION_STEP") {
+            chrome.storage.local.get(['savedAnswers'], (data) => {
+                const ans = request.answersText || data.savedAnswers || "";
+                if (ans && window.location.href.includes('attempt.php')) {
+                    showInPageVerificationModal(ans);
+                    sendResponse({ success: true, status: "verification_opened" });
+                } else {
+                    showInPagePasteModal();
+                    sendResponse({ success: true, status: "paste_opened" });
                 }
-                sendResponse(result);
-            } catch (err) {
-                console.error("Error scraping quiz review:", err);
-                sendResponse({ success: false, message: err.message || "Gagal menscrape review kuis." });
-            }
-        })();
-        return true;
-    } else if (request.action === "open_inpage_review_modal") {
-        showInPageReviewModal();
-        sendResponse({ success: true });
-        return true;
-    } else if (request.action === "open_inpage_scrape_modal") {
-        chrome.storage.local.get(['scrapeResult', 'scrapeStructuredData'], (data) => {
-            if (data.scrapeResult) {
-                showInPageScrapeResultModal(data.scrapeResult, data.scrapeStructuredData);
+            });
+            return true;
+        } else if (request.action === "OPEN_INJECT_STATS_MODAL") {
+            showInPageInjectStatsModal(request.summary || null);
+            sendResponse({ success: true });
+            return true;
+        } else if (request.action === "RESET_INJECT_SESSION") {
+            resetInjectSessionStorage(() => {
+                closeInPageModals();
                 sendResponse({ success: true });
-            } else {
-                showInPageToast("Belum ada hasil scrape kuis!", "warning");
-                sendResponse({ success: false, message: "No scrape data" });
-            }
-        });
+            });
+            return true;
+        } else if (request.action === "JUMP_TO_QUESTION") {
+            if (request.questionNo) navigateToQuestionNumber(request.questionNo);
+            sendResponse({ success: true });
+            return true;
+        } else if (request.action === "cancel_operation") {
+            let result = abortCurrentOperation();
+            sendResponse(result);
+            return true;
+        } else if (request.action === "scrape_quiz_review") {
+            (async () => {
+                try {
+                    let result = await scrapeQuizReview();
+                    if (result && result.success) {
+                        chrome.storage.local.set({ lastReviewResult: result });
+                    }
+                    sendResponse(result);
+                } catch (err) {
+                    console.error("Error scraping quiz review:", err);
+                    sendResponse({ success: false, message: err.message || "Gagal menscrape review kuis." });
+                }
+            })();
+            return true;
+        } else if (request.action === "open_inpage_review_modal") {
+            showInPageReviewModal();
+            sendResponse({ success: true });
+            return true;
+        } else if (request.action === "open_inpage_scrape_modal") {
+            chrome.storage.local.get(['scrapeResult', 'scrapeStructuredData'], (data) => {
+                if (data.scrapeResult) {
+                    showInPageScrapeResultModal(data.scrapeResult, data.scrapeStructuredData);
+                    sendResponse({ success: true });
+                } else {
+                    showInPageToast("Belum ada hasil scrape kuis!", "warning");
+                    sendResponse({ success: false, message: "No scrape data" });
+                }
+            });
+            return true;
+        } else if (request.action === "open_inpage_paste_modal") {
+            showInPagePasteModal();
+            sendResponse({ success: true });
+            return true;
+        }
         return true;
-    } else if (request.action === "open_inpage_paste_modal") {
-        showInPagePasteModal();
-        sendResponse({ success: true });
-        return true;
-    }
-    return true;
     });
 }
 
@@ -5003,7 +5003,7 @@ async function scrapeCurrentPage() {
 
     for (let q of questions) {
         let qNum = q.querySelector('.qno')?.innerText.trim() || "?";
-        
+
         let qTextElem = q.querySelector('.qtext');
         let qText = "";
         let images = [];
@@ -5167,7 +5167,7 @@ async function scrapeCurrentPage() {
 // Ekstraksi data lengkap tiap node opsi (radio/checkbox)
 function extractOptionData(optNode) {
     let radioBtn = optNode.querySelector('input[type="radio"], input[type="checkbox"]');
-    
+
     let letterElem = optNode.querySelector('.answernumber');
     let letterText = "";
     if (letterElem) {
@@ -5618,14 +5618,20 @@ function clearQuizNavColors() {
 function findQuizNavButtonByNo(questionNo) {
     const qNoStr = String(questionNo || '').trim();
     if (!qNoStr) return null;
-    const direct = document.getElementById(`quiznavbutton${qNoStr}`);
-    if (direct) return direct;
-    const navButtons = Array.from(document.querySelectorAll('#mod_quiz_navblock .qnbutton, .qn_buttons .qnbutton'));
-    return navButtons.find(btn => {
+    // PENTING: Jangan gunakan getElementById('quiznavbutton' + qNoStr) karena pada kuis Moodle acak (shuffled),
+    // angka pada id="quiznavbuttonX" adalah slot internal database, BUKAN nomor urut soal yang tampil!
+    const navButtons = Array.from(document.querySelectorAll('#mod_quiz_navblock .qn_buttons .qnbutton, .qn_buttons .qnbutton'));
+    const byVisibleText = navButtons.find(btn => {
         const clone = btn.cloneNode(true);
         clone.querySelectorAll('.accesshide, .sr-only, .thispageholder, .trafficlight').forEach(el => el.remove());
-        return clone.innerText.replace(/\D+/g, '').trim() === qNoStr;
-    }) || null;
+        const visibleNum = (clone.innerText || clone.textContent || '').replace(/\D+/g, '').trim();
+        return visibleNum === qNoStr;
+    });
+    if (byVisibleText) return byVisibleText;
+
+    // Fallback menggunakan atribut title (misal: "Question 1 - Not yet answered" / "Soal 1 - ...")
+    const titleRx = new RegExp(`^(?:question|soal)\\s+${qNoStr}(?:\\b|\\s|-)`, 'i');
+    return navButtons.find(btn => titleRx.test((btn.getAttribute('title') || '').trim())) || null;
 }
 
 function applyQuizNavColors(sessionStats) {
@@ -6074,7 +6080,7 @@ function buildFullQuizVerificationPlan(answersText, scrapeStructuredData, savedD
 // ========================================================
 function dispatchFullDomEvents(el, actionType, valueToSet) {
     if (!el) return;
-    try { el.focus(); } catch (e) {}
+    try { el.focus(); } catch (e) { }
 
     if (actionType === 'check') {
         if (!el.checked) {
@@ -6087,12 +6093,12 @@ function dispatchFullDomEvents(el, actionType, valueToSet) {
             if (el.checked) el.checked = false;
         }
     } else if (actionType === 'select') {
-        try { el.click(); } catch (e) {}
+        try { el.click(); } catch (e) { }
         el.value = valueToSet;
         const opt = Array.from(el.options || []).find(o => o.value === valueToSet);
         if (opt) opt.selected = true;
     } else if (actionType === 'text') {
-        try { el.click(); } catch (e) {}
+        try { el.click(); } catch (e) { }
         el.value = valueToSet;
     }
 
@@ -6657,7 +6663,7 @@ function animateNextButtonClick(nextBtn, onComplete) {
     let countdownBadge = document.createElement('div');
     countdownBadge.className = 'lms-solver-next-countdown';
     countdownBadge.innerText = 'PINDAH HALAMAN...';
-    
+
     if (nextBtn.parentElement) {
         nextBtn.parentElement.style.position = 'relative';
         nextBtn.parentElement.appendChild(countdownBadge);
@@ -6670,7 +6676,7 @@ function animateNextButtonClick(nextBtn, onComplete) {
     registerTimer(() => {
         nextBtn.classList.add('lms-solver-btn-pressed');
         triggerClickFx(nextBtn, '#FFDE59');
-        
+
         registerTimer(() => {
             window.__currentActiveNextBtn = null;
             if (onComplete) onComplete();
@@ -6775,8 +6781,8 @@ async function scrapeQuizReview() {
 
     for (let idx = 0; idx < questionElements.length; idx++) {
         let q = questionElements[idx];
-        let qNum = q.querySelector('.qno')?.innerText.trim() 
-            || q.querySelector('h3.no')?.innerText.replace(/Question|Soal/i, '').trim() 
+        let qNum = q.querySelector('.qno')?.innerText.trim()
+            || q.querySelector('h3.no')?.innerText.replace(/Question|Soal/i, '').trim()
             || (idx + 1).toString();
 
         let qTextElem = q.querySelector('.qtext');
@@ -6979,7 +6985,7 @@ async function scrapeQuizReview() {
 
                 let isOptCorrect = false;
                 let checkIcon = optNode.querySelector('.fa-circle-check, .fa-check, [title="Correct"], [aria-label="Correct"], .text-success');
-                
+
                 if (optNode.classList.contains('correct') || checkIcon !== null) {
                     isOptCorrect = true;
                 } else if (isQuestionCorrect && isSelected) {
@@ -7128,10 +7134,10 @@ async function scrapeQuizReview() {
     fullReport += "========================================================\n";
     fullReport += "         LMS QUIZ REVIEW - LAPORAN & KUNCI JAWABAN      \n";
     fullReport += "========================================================\n";
-    if (summary.grade)     fullReport += `Nilai Akhir : ${summary.grade}\n`;
-    if (summary.marks)     fullReport += `Total Poin  : ${summary.marks}\n`;
-    if (summary.status)    fullReport += `Status      : ${summary.status}\n`;
-    if (summary.duration)  fullReport += `Waktu Kerja : ${summary.duration}\n`;
+    if (summary.grade) fullReport += `Nilai Akhir : ${summary.grade}\n`;
+    if (summary.marks) fullReport += `Total Poin  : ${summary.marks}\n`;
+    if (summary.status) fullReport += `Status      : ${summary.status}\n`;
+    if (summary.duration) fullReport += `Waktu Kerja : ${summary.duration}\n`;
     if (summary.completed) fullReport += `Selesai     : ${summary.completed}\n`;
     fullReport += `Statistik   : ${questionsData.length} Soal (${correctCount} Benar, ${incorrectCount} Salah)\n`;
     fullReport += "========================================================\n\n";
