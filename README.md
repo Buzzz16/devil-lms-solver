@@ -1,4 +1,4 @@
-# LMS QUIZ SOLVER (v2.8.8.8)
+# LMS QUIZ SOLVER (v2.10.0)
 ### *Solusi Kuis Sat-Set, Zero False Positive, & Cerdas untuk LMS Telkom University*
 
 **LMS QUIZ Solver** adalah ekstensi browser Google Chrome (Manifest V3) yang dirancang untuk mengotomatisasi seluruh alur pengerjaan kuis di portal Learning Management System (LMS Moodle) Telkom University (`https://lms.telkomuniversity.ac.id/mod/quiz/*`), serta mendukung pengujian lokal pada `http://localhost:8000/mod/quiz/*`.
