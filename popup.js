@@ -347,7 +347,8 @@ async function triggerCancelOperation() {
     }
 
     await chrome.storage.local.set({ isAutoScraping: false, isAutoFilling: false });
-    await chrome.storage.local.remove(['savedAnswers', 'isAutoScraping', 'isAutoFilling', 'scrapedQuestions', 'scrapedQuestionsData', 'consumedEntryIndexes', 'injectAuditLog', 'injectSessionStats']);
+    await chrome.storage.local.remove(['savedAnswers', 'isAutoScraping', 'isAutoFilling', 'scrapedQuestions', 'scrapedQuestionsData', 'consumedEntryIndexes', 'injectAuditLog', 'injectSessionStats', 'autoFinishPending', 'autoReviewCheckPending', 'pendingAutoAiPdf']);
+    try { chrome.runtime.sendMessage({ action: 'EMERGENCY_STOP_ALL' }).catch(() => {}); } catch (e) {}
     checkInjectAuditLog();
 
     let cancelBtn = document.getElementById('btnCancelOp');
@@ -1143,6 +1144,22 @@ document.getElementById('btnClearInput').addEventListener('click', () => {
     showToast("Input dibersihkan!");
 });
 
+document.getElementById('btnUsePrevAnswers')?.addEventListener('click', () => {
+    chrome.storage.local.get(['previousAnswers'], (data) => {
+        const prev = (data.previousAnswers || "").trim();
+        if (!prev) {
+            showToast("Belum ada jawaban sebelumnya.");
+            return;
+        }
+        const inputEl = document.getElementById('answerInput');
+        inputEl.value = prev;
+        updatePopupLiveParserBadge(prev);
+        chrome.storage.local.set({ savedAnswers: prev });
+        showToast("Jawaban sebelumnya dimuat!");
+        inputEl.focus();
+    });
+});
+
 
 // ========================================================
 // 8. BUTTON 3: SCRAPE HASIL KUIS / QUIZ REVIEW (CARD 3)
@@ -1740,10 +1757,197 @@ document.getElementById('btnDownloadTxt').addEventListener('click', () => {
 
 
 // ========================================================
-// 9. INFO MODAL & REFRESH BUTTONS
+// 9. PENGATURAN FULL AUTO (AMBIL ALIH #btnSettings), INFO MODAL & REFRESH
 // ========================================================
+const POPUP_DEFAULT_FULL_AUTO = {
+    autoAI: false,
+    autoVerify: false,
+    autoFinish: false,
+    aiUrl: '',
+    aiPlatform: '',
+    aiPlatformName: '',
+    surveyedModels: [],
+    surveyedEfforts: [],
+    selectedModel: '',
+    selectedEffort: '',
+    lastSurveyAt: 0
+};
+
+let popupFullAutoCfg = { ...POPUP_DEFAULT_FULL_AUTO };
+
+function detectPopupAiPlatform(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    try {
+        const normalized = /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+        const host = new URL(normalized).hostname.toLowerCase();
+        if (host === 'gemini.google.com' || host.endsWith('.gemini.google.com')) return { id: 'gemini', name: 'Google Gemini', url: normalized };
+        if (host === 'claude.ai' || host.endsWith('.claude.ai')) return { id: 'claude', name: 'Anthropic Claude', url: normalized };
+        if (host === 'chatgpt.com' || host.endsWith('.chatgpt.com')) return { id: 'chatgpt', name: 'OpenAI ChatGPT', url: normalized };
+    } catch (e) {
+        return null;
+    }
+    return null;
+}
+
+function populatePopupSelect(selectEl, list, selectedVal, fallbackLabel) {
+    if (!selectEl) return;
+    const items = Array.isArray(list) && list.length > 0 ? list : [fallbackLabel];
+    selectEl.innerHTML = items.map((opt) => {
+        const safe = String(opt).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const sel = opt === selectedVal ? 'selected' : '';
+        return `<option value="${safe}" ${sel}>${safe}</option>`;
+    }).join('');
+}
+
+function updatePopupPlatformBadge(rawUrl) {
+    const badge = document.getElementById('popFaPlatformBadge');
+    if (!badge) return;
+    const det = detectPopupAiPlatform(rawUrl);
+    if (det) {
+        badge.textContent = det.name;
+        badge.style.background = '#4ADE80';
+        badge.style.color = '#000';
+    } else if ((rawUrl || '').trim()) {
+        badge.textContent = 'Belum Didukung';
+        badge.style.background = '#FF6B8B';
+        badge.style.color = '#000';
+    } else {
+        badge.textContent = 'Belum Diisi';
+        badge.style.background = '#FAF7F2';
+        badge.style.color = '#111';
+    }
+}
+
+function savePopupFullAutoConfig() {
+    const chkAi = document.getElementById('popFaChkAi');
+    const chkVerify = document.getElementById('popFaChkVerify');
+    const chkFinish = document.getElementById('popFaChkFinish');
+    const urlInput = document.getElementById('popFaAiUrl');
+    const modelSel = document.getElementById('popFaModelSelect');
+    const effortSel = document.getElementById('popFaEffortSelect');
+
+    const det = detectPopupAiPlatform(urlInput?.value || '');
+    popupFullAutoCfg = {
+        ...popupFullAutoCfg,
+        autoAI: Boolean(chkAi?.checked),
+        autoVerify: Boolean(chkVerify?.checked),
+        autoFinish: Boolean(chkFinish?.checked),
+        aiUrl: det ? det.url : (urlInput?.value || '').trim(),
+        aiPlatform: det ? det.id : '',
+        aiPlatformName: det ? det.name : '',
+        selectedModel: modelSel?.value || '',
+        selectedEffort: effortSel?.value || ''
+    };
+    chrome.storage.local.set({ fullAutoConfig: popupFullAutoCfg });
+}
+
+function openPopupFullAutoModal() {
+    chrome.storage.local.get(['fullAutoConfig'], (data) => {
+        popupFullAutoCfg = { ...POPUP_DEFAULT_FULL_AUTO, ...(data.fullAutoConfig || {}) };
+        const chkAi = document.getElementById('popFaChkAi');
+        const chkVerify = document.getElementById('popFaChkVerify');
+        const chkFinish = document.getElementById('popFaChkFinish');
+        const urlInput = document.getElementById('popFaAiUrl');
+        const modelSel = document.getElementById('popFaModelSelect');
+        const effortSel = document.getElementById('popFaEffortSelect');
+        const statusEl = document.getElementById('popFaSurveyStatus');
+
+        if (chkAi) chkAi.checked = Boolean(popupFullAutoCfg.autoAI);
+        if (chkVerify) chkVerify.checked = Boolean(popupFullAutoCfg.autoVerify);
+        if (chkFinish) chkFinish.checked = Boolean(popupFullAutoCfg.autoFinish);
+        if (urlInput) urlInput.value = popupFullAutoCfg.aiUrl || '';
+
+        updatePopupPlatformBadge(popupFullAutoCfg.aiUrl || '');
+        populatePopupSelect(modelSel, popupFullAutoCfg.surveyedModels, popupFullAutoCfg.selectedModel, 'Default (Klik Survey)');
+        populatePopupSelect(effortSel, popupFullAutoCfg.surveyedEfforts, popupFullAutoCfg.selectedEffort, 'Default');
+
+        if (statusEl) {
+            statusEl.style.color = '#444';
+            statusEl.textContent = popupFullAutoCfg.lastSurveyAt
+                ? `Terakhir disurvei: ${new Date(popupFullAutoCfg.lastSurveyAt).toLocaleTimeString('id-ID')}`
+                : 'Klik "Survey" untuk deteksi model & effort dari akunmu.';
+        }
+
+        document.getElementById('modalFullAuto')?.classList.add('open');
+    });
+}
+
 document.getElementById('btnSettings').addEventListener('click', () => {
-    document.getElementById('modalInfo').classList.add('open');
+    openPopupFullAutoModal();
+});
+
+document.getElementById('btnCloseFullAutoModal')?.addEventListener('click', () => {
+    savePopupFullAutoConfig();
+    document.getElementById('modalFullAuto')?.classList.remove('open');
+});
+
+document.getElementById('btnSaveFullAutoModal')?.addEventListener('click', () => {
+    savePopupFullAutoConfig();
+    document.getElementById('modalFullAuto')?.classList.remove('open');
+    showToast("Pengaturan Full Auto disimpan!");
+});
+
+document.getElementById('btnOpenInfoFromSettings')?.addEventListener('click', () => {
+    document.getElementById('modalFullAuto')?.classList.remove('open');
+    document.getElementById('modalInfo')?.classList.add('open');
+});
+
+['popFaChkAi', 'popFaChkVerify', 'popFaChkFinish', 'popFaModelSelect', 'popFaEffortSelect'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', savePopupFullAutoConfig);
+});
+
+document.getElementById('popFaAiUrl')?.addEventListener('input', (e) => {
+    updatePopupPlatformBadge(e.target.value);
+    savePopupFullAutoConfig();
+});
+
+document.getElementById('popFaBtnSurvey')?.addEventListener('click', async () => {
+    const urlInput = document.getElementById('popFaAiUrl');
+    const btn = document.getElementById('popFaBtnSurvey');
+    const statusEl = document.getElementById('popFaSurveyStatus');
+    const modelSel = document.getElementById('popFaModelSelect');
+    const effortSel = document.getElementById('popFaEffortSelect');
+
+    const det = detectPopupAiPlatform(urlInput?.value || '');
+    if (!det) {
+        showToast("Masukkan link Gemini, Claude, atau ChatGPT dulu!");
+        urlInput?.focus();
+        return;
+    }
+
+    savePopupFullAutoConfig();
+    if (btn) btn.disabled = true;
+    if (statusEl) {
+        statusEl.style.color = '#111';
+        statusEl.textContent = `Membuka ${det.name} untuk survey model & effort...`;
+    }
+
+    const activeTab = await getActiveTab().catch(() => null);
+    chrome.runtime.sendMessage({
+        action: 'SURVEY_AI_CAPABILITIES',
+        aiUrl: det.url,
+        originTabId: activeTab?.id || null,
+        fromPopup: true
+    }, (res) => {
+        if (btn) btn.disabled = false;
+        if (chrome.runtime.lastError || !res || !res.ok) {
+            const msg = (res && res.error) || chrome.runtime.lastError?.message || 'Survey gagal.';
+            if (statusEl) {
+                statusEl.style.color = '#DC2626';
+                statusEl.textContent = msg;
+            }
+            showToast(msg);
+            return;
+        }
+        popupFullAutoCfg = { ...popupFullAutoCfg, ...(res.config || {}) };
+        populatePopupSelect(modelSel, popupFullAutoCfg.surveyedModels, popupFullAutoCfg.selectedModel, 'Default');
+        populatePopupSelect(effortSel, popupFullAutoCfg.surveyedEfforts, popupFullAutoCfg.selectedEffort, 'Default');
+        if (statusEl) {
+            statusEl.style.color = '#15803D';
+            statusEl.textContent = `Terdeteksi ${popupFullAutoCfg.surveyedModels.length} model & ${popupFullAutoCfg.surveyedEfforts.length} opsi effort.`;
+        }
+        showToast(`Survey ${det.name} berhasil!`);
+    });
 });
 
 document.getElementById('btnCloseInfo').addEventListener('click', () => {
@@ -2103,12 +2307,16 @@ window.addEventListener('DOMContentLoaded', () => {
     checkPendingScrapeResult();
     checkInjectAuditLog();
 
-    chrome.storage.local.get(['savedAnswers', 'lastReviewResult', 'isAutoScraping', 'isAutoFilling'], (data) => {
+    chrome.storage.local.get(['savedAnswers', 'previousAnswers', 'lastReviewResult', 'isAutoScraping', 'isAutoFilling'], (data) => {
         if (data.savedAnswers) {
             document.getElementById('answerInput').value = data.savedAnswers;
             updatePopupLiveParserBadge(data.savedAnswers);
         } else {
             updatePopupLiveParserBadge("");
+        }
+        const btnUsePrev = document.getElementById('btnUsePrevAnswers');
+        if (btnUsePrev) {
+            btnUsePrev.style.display = (data.previousAnswers && data.previousAnswers.trim()) ? 'inline-flex' : 'none';
         }
         if (data.lastReviewResult) {
             currentReviewData = data.lastReviewResult;

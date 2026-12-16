@@ -68,7 +68,8 @@ function abortCurrentOperation() {
 
     // 3. Bersihkan flags di storage agar tidak lanjut setelah reload/pindah halaman
     chrome.storage.local.set({ isAutoScraping: false, isAutoFilling: false });
-    chrome.storage.local.remove(['savedAnswers', 'isAutoScraping', 'isAutoFilling', 'scrapedQuestions', 'scrapedQuestionsData', 'consumedEntryIndexes', 'injectAuditLog', 'injectSessionStats', 'verificationDecisions']);
+    chrome.storage.local.remove(['savedAnswers', 'isAutoScraping', 'isAutoFilling', 'scrapedQuestions', 'scrapedQuestionsData', 'consumedEntryIndexes', 'injectAuditLog', 'injectSessionStats', 'verificationDecisions', 'autoFinishPending', 'autoReviewCheckPending', 'pendingAutoAiPdf']);
+    try { chrome.runtime.sendMessage({ action: 'EMERGENCY_STOP_ALL' }).catch(() => {}); } catch (e) {}
 
     // 4. Bersihkan efek visual pada tombol Next jika sedang countdown
     if (window.__currentActiveNextBtn) {
@@ -1176,6 +1177,115 @@ function ensureInjectedStyles() {
         .lms-fmenu-icon.yellow { background: #FFDE59 !important; }
         .lms-fmenu-icon.purple { background: #818CF8 !important; }
         .lms-fmenu-icon.pink { background: #FF6B8B !important; }
+        .lms-fmenu-icon.dark { background: #111111 !important; color: #FFDE59 !important; }
+
+        /* Full Auto Settings & Retry Modal Styles */
+        .lms-fa-section {
+            background: #FFFFFF !important;
+            border: 2px solid #000000 !important;
+            border-radius: 10px !important;
+            padding: 12px 14px !important;
+            margin-bottom: 10px !important;
+            box-shadow: 3px 3px 0px #000000 !important;
+        }
+        .lms-fa-toggle-row {
+            display: flex !important;
+            align-items: flex-start !important;
+            gap: 10px !important;
+            cursor: pointer !important;
+        }
+        .lms-fa-toggle-row input[type="checkbox"] {
+            width: 18px !important;
+            height: 18px !important;
+            margin-top: 2px !important;
+            accent-color: #111111 !important;
+            cursor: pointer !important;
+            flex-shrink: 0 !important;
+        }
+        .lms-fa-toggle-title {
+            font-size: 13px !important;
+            font-weight: 800 !important;
+            color: #111111 !important;
+            line-height: 1.3 !important;
+        }
+        .lms-fa-toggle-desc {
+            font-size: 11px !important;
+            color: #555555 !important;
+            margin-top: 3px !important;
+            line-height: 1.4 !important;
+        }
+        .lms-fa-ai-box {
+            margin-top: 10px !important;
+            padding-top: 10px !important;
+            border-top: 1.5px dashed #CCCCCC !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 8px !important;
+        }
+        .lms-fa-url-row {
+            display: flex !important;
+            gap: 8px !important;
+            align-items: stretch !important;
+        }
+        .lms-fa-input, .lms-fa-select {
+            width: 100% !important;
+            padding: 8px 10px !important;
+            font-family: 'JetBrains Mono', monospace !important;
+            font-size: 11.5px !important;
+            border: 2px solid #000000 !important;
+            border-radius: 8px !important;
+            background: #FAF7F2 !important;
+            color: #111111 !important;
+            outline: none !important;
+            box-sizing: border-box !important;
+        }
+        .lms-fa-input:focus, .lms-fa-select:focus {
+            background: #FFFFFF !important;
+            box-shadow: 2px 2px 0px #000000 !important;
+        }
+        .lms-fa-survey-btn {
+            padding: 8px 12px !important;
+            background: #FFDE59 !important;
+            color: #111111 !important;
+            border: 2px solid #000000 !important;
+            border-radius: 8px !important;
+            font-weight: 800 !important;
+            font-size: 11.5px !important;
+            font-family: 'Plus Jakarta Sans', sans-serif !important;
+            cursor: pointer !important;
+            white-space: nowrap !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 5px !important;
+            box-shadow: 2px 2px 0px #000000 !important;
+        }
+        .lms-fa-survey-btn:disabled {
+            opacity: 0.65 !important;
+            cursor: wait !important;
+        }
+        .lms-fa-grid-2 {
+            display: grid !important;
+            grid-template-columns: 1fr 1fr !important;
+            gap: 8px !important;
+        }
+        .lms-fa-field-label {
+            font-size: 10.5px !important;
+            font-weight: 800 !important;
+            color: #333333 !important;
+            margin-bottom: 4px !important;
+            display: block !important;
+            text-transform: uppercase !important;
+            letter-spacing: 0.3px !important;
+        }
+        .lms-fa-status-line {
+            font-size: 11px !important;
+            font-family: 'JetBrains Mono', monospace !important;
+            color: #333333 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 6px !important;
+        }
 
         /* In-Page Toast Banner (matches #toastBanner in popup.html) */
         #lms-inpage-toast {
@@ -1989,6 +2099,9 @@ const LMS_ICONS = {
     edit: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`,
     refresh: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`,
     shieldCheck: (s = 15) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>`,
+    rotateCcw: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`,
+    settings: (s = 14) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+    search: (s = 13) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
     flag: (s = 14) => `<svg class="lms-neo-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`
 };
 
@@ -2084,7 +2197,7 @@ function base64ToUint8Array(dataUrl) {
     return bytes;
 }
 
-async function generatePdfDocument(structuredData) {
+async function generatePdfDocument(structuredData, options = {}) {
     if (!window.jspdf || !window.jspdf.jsPDF) {
         showInPageToast("Pustaka PDF belum termuat!", "error");
         return false;
@@ -2237,6 +2350,10 @@ async function generatePdfDocument(structuredData) {
         doc.setFontSize(8);
         doc.setTextColor(156, 163, 175);
         doc.text(`Halaman ${p} dari ${totalPages}  |  LMS QUIZ Solver`, margin, pageHeight - 8);
+    }
+
+    if (options && options.returnBase64) {
+        return doc.output('datauristring');
     }
 
     doc.save('Soal_Kuis_LMS.pdf');
@@ -3325,8 +3442,9 @@ function showInPagePasteModal() {
     ensureInjectedStyles();
     closeInPageModals();
 
-    chrome.storage.local.get(['savedAnswers', 'lastInjectSummary'], (data) => {
+    chrome.storage.local.get(['savedAnswers', 'previousAnswers', 'lastInjectSummary'], (data) => {
         const draftAnswers = data.savedAnswers || "";
+        const prevAnswers = (data.previousAnswers || "").trim();
         const hasSummary = Boolean(data.lastInjectSummary && typeof data.lastInjectSummary === 'object');
         const initialParsed = summarizeParsedInput(draftAnswers);
         const initBadgeClass = initialParsed.state === 'ok' ? 'green' : (initialParsed.state === 'invalid' ? 'pink' : '');
@@ -3365,6 +3483,12 @@ function showInPagePasteModal() {
                             ${LMS_ICONS.trash(12)}
                             <span>Bersihkan</span>
                         </button>
+                        ${prevAnswers ? `
+                        <button type="button" class="lms-quick-chip" id="lms-btn-use-prev-answers">
+                            ${LMS_ICONS.rotateCcw(12)}
+                            <span>Gunakan yang Sebelumnya</span>
+                        </button>
+                        ` : ''}
                         ${hasSummary ? `
                         <button type="button" class="lms-quick-chip" id="lms-btn-open-last-stats">
                             ${LMS_ICONS.barChart(12)}
@@ -3445,6 +3569,17 @@ function showInPagePasteModal() {
                 refreshLiveBadge("");
                 chrome.storage.local.remove(['savedAnswers', 'isAutoFilling']);
                 showInPageToast("Input dibersihkan!");
+                textarea.focus();
+            };
+        }
+
+        const btnUsePrev = overlay.querySelector('#lms-btn-use-prev-answers');
+        if (btnUsePrev && prevAnswers) {
+            btnUsePrev.onclick = () => {
+                textarea.value = prevAnswers;
+                refreshLiveBadge(prevAnswers);
+                chrome.storage.local.set({ savedAnswers: prevAnswers });
+                showInPageToast("Jawaban sebelumnya dimuat!");
                 textarea.focus();
             };
         }
@@ -3989,6 +4124,7 @@ function showInPageVerificationModal(answersText, prebuiltPlan = null) {
                         chrome.storage.local.remove(['injectSessionStats', 'injectAuditLog', 'lastInjectSummary'], () => {
                             chrome.storage.local.set({
                                 savedAnswers: rawAnswers,
+                                previousAnswers: rawAnswers,
                                 skipAlreadyAnswered: skipAlreadyAnswered,
                                 verificationDecisions: decisions,
                                 isAutoFilling: true
@@ -4009,6 +4145,24 @@ function showInPageVerificationModal(answersText, prebuiltPlan = null) {
             };
 
             renderModal();
+
+            // HOOK B: VERIFIKASI AUTO — jika 100% Hijau (0 kuning, 0 merah), otomatis klik Inject Jawaban
+            chrome.storage.local.get(['fullAutoConfig'], (faData) => {
+                const cfg = faData.fullAutoConfig || {};
+                if (!cfg.autoVerify || plan.length === 0) return;
+                const allValid = plan.every(p => p.status === 'VALID' && p.checked);
+                if (allValid) {
+                    showInPageToast("Auto-Verifikasi: 100% Hijau! Memulai Inject otomatis...");
+                    registerTimer(() => {
+                        const liveExecBtn = document.querySelector('#lms-btn-execute-inject');
+                        if (liveExecBtn) {
+                            liveExecBtn.click();
+                        }
+                    }, 850);
+                } else {
+                    showInPageToast("Auto-Verifikasi ditahan: ada soal Kuning/Merah. Cek manual dulu.", "warning");
+                }
+            });
         });
     };
 
@@ -4543,6 +4697,464 @@ function updateFloatingPillStatus(hasScrape) {
     }
 }
 
+// ========================================================
+// FULL AUTO MODULE (PENGATURAN, AUTO-AI, AUTO-FINISH, RETRY POPUP)
+// ========================================================
+const DEFAULT_FULL_AUTO_CONFIG = {
+    autoAI: false,
+    autoVerify: false,
+    autoFinish: false,
+    aiUrl: '',
+    aiPlatform: '',
+    aiPlatformName: '',
+    surveyedModels: [],
+    surveyedEfforts: [],
+    selectedModel: '',
+    selectedEffort: '',
+    lastSurveyAt: 0
+};
+
+function detectAiPlatformClient(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    try {
+        const normalized = /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+        const host = new URL(normalized).hostname.toLowerCase();
+        if (host === 'gemini.google.com' || host.endsWith('.gemini.google.com')) {
+            return { id: 'gemini', name: 'Google Gemini', url: normalized };
+        }
+        if (host === 'claude.ai' || host.endsWith('.claude.ai')) {
+            return { id: 'claude', name: 'Anthropic Claude', url: normalized };
+        }
+        if (host === 'chatgpt.com' || host.endsWith('.chatgpt.com')) {
+            return { id: 'chatgpt', name: 'OpenAI ChatGPT', url: normalized };
+        }
+    } catch (e) {
+        return null;
+    }
+    return null;
+}
+
+function showInPageFullAutoModal() {
+    ensureInjectedStyles();
+    closeInPageModals();
+
+    chrome.storage.local.get(['fullAutoConfig'], (data) => {
+        let cfg = { ...DEFAULT_FULL_AUTO_CONFIG, ...(data.fullAutoConfig || {}) };
+
+        const renderOptionsHtml = (list, selectedVal, fallbackLabel) => {
+            const items = Array.isArray(list) && list.length > 0 ? list : [fallbackLabel];
+            return items.map((opt) => {
+                const sel = opt === selectedVal ? 'selected' : '';
+                return `<option value="${escapeHtml(opt)}" ${sel}>${escapeHtml(opt)}</option>`;
+            }).join('');
+        };
+
+        const detectedInit = detectAiPlatformClient(cfg.aiUrl);
+        const platformBadgeText = detectedInit ? detectedInit.name : (cfg.aiUrl ? 'Belum Didukung' : 'Belum Diisi');
+        const platformBadgeClass = detectedInit ? 'green' : (cfg.aiUrl ? 'pink' : '');
+
+        const bodyHtml = `
+            <div class="lms-folder-card card-inject">
+                <div class="lms-folder-tab">
+                    ${LMS_ICONS.settings(11)}
+                    <span>04. PENGATURAN FULL AUTO</span>
+                </div>
+                <div class="lms-folder-card-body">
+                    <div class="lms-card-header-row">
+                        <div class="lms-card-icon-box" style="background:#111111; color:#FFDE59;">
+                            ${LMS_ICONS.settings(20)}
+                        </div>
+                        <div class="lms-card-meta-pill">
+                            <span>Otomatisasi Penuh</span>
+                            <span class="lms-badge-pill ${platformBadgeClass}" id="lms-fa-platform-badge">${escapeHtml(platformBadgeText)}</span>
+                        </div>
+                    </div>
+                    <h3 class="lms-card-title">Mode Full Auto</h3>
+                    <p class="lms-card-desc">Centang tahapan yang ingin dijalankan otomatis. Pengaturan ini tersinkron langsung dengan tombol Settings di Popup Extension.</p>
+
+                    <!-- OPSI A: AUTO AI -->
+                    <div class="lms-fa-section">
+                        <label class="lms-fa-toggle-row">
+                            <input type="checkbox" id="lms-fa-chk-ai" ${cfg.autoAI ? 'checked' : ''} />
+                            <div>
+                                <div class="lms-fa-toggle-title">A. Buka Tab AI Auto</div>
+                                <div class="lms-fa-toggle-desc">Setelah scrape selesai, otomatis buka tab AI, pilih model, kirim teks/PDF (jika ada gambar), ambil jawaban, tutup tab AI, lalu buka Verifikasi.</div>
+                            </div>
+                        </label>
+                        <div class="lms-fa-ai-box">
+                            <div>
+                                <span class="lms-fa-field-label">Link Halaman AI (Gemini / Claude / ChatGPT)</span>
+                                <div class="lms-fa-url-row">
+                                    <input type="url" id="lms-fa-ai-url" class="lms-fa-input" placeholder="https://gemini.google.com/app" value="${escapeHtml(cfg.aiUrl || '')}" spellcheck="false" autocomplete="off" />
+                                    <button type="button" id="lms-fa-btn-survey" class="lms-fa-survey-btn">
+                                        ${LMS_ICONS.search(13)}
+                                        <span>Survey Model</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="lms-fa-grid-2">
+                                <div>
+                                    <span class="lms-fa-field-label">Model AI</span>
+                                    <select id="lms-fa-model-select" class="lms-fa-select">
+                                        ${renderOptionsHtml(cfg.surveyedModels, cfg.selectedModel, 'Default (Klik Survey)')}
+                                    </select>
+                                </div>
+                                <div>
+                                    <span class="lms-fa-field-label">Effort / Thinking</span>
+                                    <select id="lms-fa-effort-select" class="lms-fa-select">
+                                        ${renderOptionsHtml(cfg.surveyedEfforts, cfg.selectedEffort, 'Default')}
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="lms-fa-status-line" id="lms-fa-survey-status">
+                                <span>${cfg.lastSurveyAt ? 'Terakhir disurvei: ' + new Date(cfg.lastSurveyAt).toLocaleTimeString('id-ID') : 'Klik "Survey Model" untuk mendeteksi model & effort aktif di akunmu.'}</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- OPSI B: AUTO VERIFIKASI -->
+                    <div class="lms-fa-section">
+                        <label class="lms-fa-toggle-row">
+                            <input type="checkbox" id="lms-fa-chk-verify" ${cfg.autoVerify ? 'checked' : ''} />
+                            <div>
+                                <div class="lms-fa-toggle-title">B. Verifikasi Auto (100% Hijau)</div>
+                                <div class="lms-fa-toggle-desc">Jika seluruh soal berstatus Hijau (0 Kuning, 0 Merah), langsung eksekusi Inject Jawaban tanpa klik lagi. Jika ada Kuning/Merah, otomatis berhenti.</div>
+                            </div>
+                        </label>
+                    </div>
+
+                    <!-- OPSI C: AUTO FINISH -->
+                    <div class="lms-fa-section">
+                        <label class="lms-fa-toggle-row">
+                            <input type="checkbox" id="lms-fa-chk-finish" ${cfg.autoFinish ? 'checked' : ''} />
+                            <div>
+                                <div class="lms-fa-toggle-title">C. Finish &amp; Submit Auto</div>
+                                <div class="lms-fa-toggle-desc">Jika semua soal sudah terisi, otomatis klik Finish attempt, Submit all and finish, konfirmasi modal, lalu cek skor. Jika nilai &lt; 100%, muncul popup Ulangi Kuis.</div>
+                            </div>
+                        </label>
+                    </div>
+
+                    <button type="button" class="lms-neo-btn btn-green" id="lms-fa-btn-save-close">
+                        ${LMS_ICONS.checkCircle(15)}
+                        <span>Simpan &amp; Tutup</span>
+                    </button>
+                </div>
+            </div>
+        `;
+
+        const overlay = document.createElement('div');
+        overlay.id = 'lms-solver-modal-overlay';
+        overlay.innerHTML = buildInPageModalShell('inject', bodyHtml);
+        document.body.appendChild(overlay);
+        attachModalNavHandlers(overlay);
+
+        const chkAi = overlay.querySelector('#lms-fa-chk-ai');
+        const chkVerify = overlay.querySelector('#lms-fa-chk-verify');
+        const chkFinish = overlay.querySelector('#lms-fa-chk-finish');
+        const urlInput = overlay.querySelector('#lms-fa-ai-url');
+        const platformBadge = overlay.querySelector('#lms-fa-platform-badge');
+        const modelSel = overlay.querySelector('#lms-fa-model-select');
+        const effortSel = overlay.querySelector('#lms-fa-effort-select');
+        const btnSurvey = overlay.querySelector('#lms-fa-btn-survey');
+        const surveyStatus = overlay.querySelector('#lms-fa-survey-status');
+        const btnSaveClose = overlay.querySelector('#lms-fa-btn-save-close');
+
+        const persistConfig = () => {
+            const det = detectAiPlatformClient(urlInput.value);
+            cfg = {
+                ...cfg,
+                autoAI: Boolean(chkAi.checked),
+                autoVerify: Boolean(chkVerify.checked),
+                autoFinish: Boolean(chkFinish.checked),
+                aiUrl: det ? det.url : urlInput.value.trim(),
+                aiPlatform: det ? det.id : '',
+                aiPlatformName: det ? det.name : '',
+                selectedModel: modelSel.value || '',
+                selectedEffort: effortSel.value || ''
+            };
+            chrome.storage.local.set({ fullAutoConfig: cfg });
+        };
+
+        const updatePlatformBadge = () => {
+            const det = detectAiPlatformClient(urlInput.value);
+            if (det) {
+                platformBadge.textContent = det.name;
+                platformBadge.className = 'lms-badge-pill green';
+            } else if (urlInput.value.trim()) {
+                platformBadge.textContent = 'Belum Didukung';
+                platformBadge.className = 'lms-badge-pill pink';
+            } else {
+                platformBadge.textContent = 'Belum Diisi';
+                platformBadge.className = 'lms-badge-pill';
+            }
+        };
+
+        chkAi.onchange = persistConfig;
+        chkVerify.onchange = persistConfig;
+        chkFinish.onchange = persistConfig;
+        modelSel.onchange = persistConfig;
+        effortSel.onchange = persistConfig;
+        urlInput.oninput = () => {
+            updatePlatformBadge();
+            persistConfig();
+        };
+
+        btnSurvey.onclick = () => {
+            const rawUrl = urlInput.value.trim();
+            const det = detectAiPlatformClient(rawUrl);
+            if (!det) {
+                showInPageToast("Masukkan URL Gemini, Claude, atau ChatGPT terlebih dahulu!", "warning");
+                urlInput.focus();
+                return;
+            }
+            persistConfig();
+            btnSurvey.disabled = true;
+            btnSurvey.innerHTML = `${LMS_ICONS.refresh(13)}<span>Menyurvei...</span>`;
+            surveyStatus.innerHTML = `<span>Membuka tab ${escapeHtml(det.name)} untuk membaca model &amp; effort...</span>`;
+
+            chrome.runtime.sendMessage({ action: 'SURVEY_AI_CAPABILITIES', aiUrl: det.url }, (res) => {
+                btnSurvey.disabled = false;
+                btnSurvey.innerHTML = `${LMS_ICONS.search(13)}<span>Survey Model</span>`;
+                if (chrome.runtime.lastError || !res || !res.ok) {
+                    const msg = (res && res.error) || chrome.runtime.lastError?.message || 'Survey gagal.';
+                    surveyStatus.innerHTML = `<span style="color:#DC2626;font-weight:700;">${escapeHtml(msg)}</span>`;
+                    showInPageToast(msg, "warning");
+                    return;
+                }
+                cfg = { ...cfg, ...(res.config || {}) };
+                modelSel.innerHTML = renderOptionsHtml(cfg.surveyedModels, cfg.selectedModel, 'Default');
+                effortSel.innerHTML = renderOptionsHtml(cfg.surveyedEfforts, cfg.selectedEffort, 'Default');
+                surveyStatus.innerHTML = `<span style="color:#15803D;font-weight:700;">Terdeteksi ${cfg.surveyedModels.length} model &amp; ${cfg.surveyedEfforts.length} opsi effort (${escapeHtml(det.name)}).</span>`;
+                showInPageToast(`Survey ${det.name} berhasil!`);
+            });
+        };
+
+        btnSaveClose.onclick = () => {
+            persistConfig();
+            closeInPageModals();
+            showInPageToast("Pengaturan Full Auto disimpan!");
+        };
+    });
+}
+
+async function triggerAutoAiSolve(finalResult, structuredData) {
+    ensureInjectedStyles();
+    closeInPageModals();
+
+    const hasImages = Boolean(structuredData && structuredData.hasImages);
+    showLmsHud(
+        "AUTO-AI AKTIF",
+        hasImages ? "Menyiapkan PDF soal bergambar untuk dikirim ke AI..." : "Menghubungkan ke tab AI...",
+        10,
+        "AUTO-AI"
+    );
+
+    let pdfBase64 = null;
+    let promptText = finalResult;
+
+    if (hasImages) {
+        try {
+            pdfBase64 = await generatePdfDocument(structuredData, { returnBase64: true });
+            promptText = (structuredData.promptHeader || "") +
+                "Semua soal beserta gambarnya sudah dilampirkan dalam file PDF. Jawab seluruh soal dengan teliti mengikuti aturan baku format jawaban di atas.";
+        } catch (err) {
+            console.error("Gagal membuat PDF in-memory untuk Auto-AI:", err);
+            pdfBase64 = null;
+        }
+    }
+
+    chrome.runtime.sendMessage({
+        action: 'RUN_AUTO_AI_SOLVE',
+        promptText,
+        pdfBase64,
+        pdfFileName: 'Soal_Kuis_LMS.pdf'
+    }, (res) => {
+        if (chrome.runtime.lastError) {
+            removeLmsHud(1500);
+            showInPageToast("Gagal menghubungi Background Service Worker.", "error");
+            showInPageScrapeResultModal(finalResult, structuredData);
+        } else if (res && !res.ok && res.error) {
+            // AUTO_AI_FAILED listener juga menangani fallback; pastikan HUD tidak menggantung
+            removeLmsHud(1500);
+        }
+    });
+}
+
+function showInPageRetryQuizModal({ gradePercent, gradeText, wrongNums, retryUrl }) {
+    ensureInjectedStyles();
+    closeInPageModals();
+
+    const isPerfect = gradePercent !== null && gradePercent >= 100;
+    const wrongChipsHtml = (wrongNums && wrongNums.length > 0)
+        ? wrongNums.map((no) => `<span class="lms-badge-pill pink" style="font-size:11px;">No. ${escapeHtml(no)}</span>`).join(' ')
+        : `<span style="font-size:11.5px; color:#555;">Tidak ada nomor soal salah terdeteksi.</span>`;
+
+    const bodyHtml = `
+        <div class="lms-folder-card ${isPerfect ? 'card-scrape' : 'card-review'}">
+            <div class="lms-folder-tab">
+                ${isPerfect ? LMS_ICONS.checkCircle(11) : LMS_ICONS.alertTriangle(11)}
+                <span>${isPerfect ? 'HASIL KUIS — SEMPURNA' : 'HASIL KUIS — BELUM 100%'}</span>
+            </div>
+            <div class="lms-folder-card-body">
+                <div class="lms-card-header-row">
+                    <div class="lms-card-icon-box" style="background:${isPerfect ? '#4ADE80' : '#FF6B8B'}; color:#000;">
+                        ${LMS_ICONS.award(20)}
+                    </div>
+                    <div class="lms-card-meta-pill">
+                        <span>Auto-Finish Review</span>
+                        <span class="lms-badge-pill ${isPerfect ? 'green' : 'pink'}">${gradePercent !== null ? gradePercent + '%' : 'CEK NILAI'}</span>
+                    </div>
+                </div>
+                <h3 class="lms-card-title">${isPerfect ? 'Skor 100% Tercapai!' : 'Nilai Belum 100% — Ulangi Kuis?'}</h3>
+                <p class="lms-card-desc" style="font-family:'JetBrains Mono',monospace; font-weight:700; color:#111;">${escapeHtml(gradeText || 'Nilai tercatat di halaman review.')}</p>
+
+                ${!isPerfect ? `
+                <div class="lms-fa-section">
+                    <span class="lms-fa-field-label">Soal Salah / Belum Sempurna</span>
+                    <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:4px;">${wrongChipsHtml}</div>
+                </div>
+                ` : ''}
+
+                <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+                    ${!isPerfect && retryUrl ? `
+                    <button type="button" class="lms-neo-btn btn-purple" id="lms-btn-retry-quiz-now">
+                        ${LMS_ICONS.rotateCcw(15)}
+                        <span>Ulangi Kuis Sekarang</span>
+                    </button>
+                    ` : ''}
+                    <button type="button" class="lms-neo-btn btn-yellow" id="lms-btn-scrape-review-after-finish">
+                        ${LMS_ICONS.copy(15)}
+                        <span>Scrape &amp; Salin Kunci Jawaban</span>
+                    </button>
+                    <button type="button" class="lms-neo-btn" id="lms-btn-close-retry-modal" style="background:#FFFFFF; color:#111;">
+                        <span>Tutup</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    `;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'lms-solver-modal-overlay';
+    overlay.innerHTML = buildInPageModalShell('review', bodyHtml);
+    document.body.appendChild(overlay);
+    attachModalNavHandlers(overlay);
+
+    const btnRetry = overlay.querySelector('#lms-btn-retry-quiz-now');
+    if (btnRetry && retryUrl) {
+        btnRetry.onclick = () => {
+            window.location.href = retryUrl;
+        };
+    }
+
+    const btnScrapeRev = overlay.querySelector('#lms-btn-scrape-review-after-finish');
+    if (btnScrapeRev) {
+        btnScrapeRev.onclick = async () => {
+            btnScrapeRev.disabled = true;
+            const res = await scrapeQuizReview();
+            if (res && res.success) {
+                chrome.storage.local.set({ lastReviewResult: res });
+                showInPageReviewModal(res);
+            } else {
+                btnScrapeRev.disabled = false;
+                showInPageToast("Gagal mengambil kunci jawaban review.", "warning");
+            }
+        };
+    }
+
+    const btnClose = overlay.querySelector('#lms-btn-close-retry-modal');
+    if (btnClose) {
+        btnClose.onclick = () => closeInPageModals();
+    }
+}
+
+function handleSummaryPageAutoSubmit() {
+    ensureInjectedStyles();
+    const rows = Array.from(document.querySelectorAll('.quizsummaryofattempt tbody tr')).filter(
+        (tr) => !tr.classList.contains('quizsummaryheading') && tr.querySelector('td')
+    );
+
+    if (rows.length === 0) {
+        chrome.storage.local.remove(['autoFinishPending']);
+        return;
+    }
+
+    const unansweredRows = rows.filter((tr) => tr.classList.contains('notyetanswered') || tr.classList.contains('invalidanswer'));
+    if (unansweredRows.length > 0) {
+        chrome.storage.local.remove(['autoFinishPending']);
+        showLmsHud("AUTO-FINISH DITAHAN", `${unansweredRows.length} soal belum tersimpan! Silakan cek kembali.`, 0, "PERINGATAN");
+        removeLmsHud(4000);
+        return;
+    }
+
+    const submitBtn = document.querySelector('#frm-finishattempt button[type="submit"], .btn-finishattempt button[type="submit"]');
+    if (!submitBtn) {
+        chrome.storage.local.remove(['autoFinishPending']);
+        return;
+    }
+
+    showLmsHud("AUTO-FINISH AKTIF", "Semua soal tersimpan! Mengirim jawaban (Submit all and finish)...", 80, "SUBMIT");
+    // Set autoReviewCheckPending SEBELUM klik submit agar tetap jalan walau Moodle langsung redirect tanpa modal konfirmasi
+    chrome.storage.local.set({ autoFinishPending: false, autoReviewCheckPending: true }, () => {
+        submitBtn.scrollIntoView({ behavior: 'auto', block: 'center' });
+        submitBtn.click();
+
+        // Tunggu modal konfirmasi Moodle muncul & terlihat lalu klik button[data-action="save"]
+        let attempts = 0;
+        const pollModal = () => {
+            attempts++;
+            const candidates = document.querySelectorAll('[data-region="modal"] button[data-action="save"], .modal-dialog button[data-action="save"], .modal-content button[data-action="save"]');
+            const confirmBtn = Array.from(candidates).find((btn) => btn.offsetParent !== null);
+            if (confirmBtn) {
+                showLmsHud("AUTO-FINISH AKTIF", "Mengonfirmasi Submit all and finish...", 95, "KONFIRMASI");
+                confirmBtn.click();
+                return;
+            }
+            if (attempts < 45) {
+                registerTimer(pollModal, 200);
+            } else {
+                removeLmsHud(1500);
+            }
+        };
+        registerTimer(pollModal, 250);
+    });
+}
+
+function handleReviewPageAutoCheck() {
+    chrome.storage.local.remove(['autoReviewCheckPending']);
+
+    let gradeText = '';
+    let gradePercent = null;
+    const summaryRows = document.querySelectorAll('.quizreviewsummary tr');
+    summaryRows.forEach((tr) => {
+        const th = (tr.querySelector('th')?.innerText || '').trim().toLowerCase();
+        if (th.includes('grade') || th.includes('nilai')) {
+            gradeText = (tr.querySelector('td')?.innerText || '').trim();
+            const pctMatch = gradeText.match(/\((\d+(?:[.,]\d+)?)\s*%\)/) || gradeText.match(/(\d+(?:[.,]\d+)?)\s*%/);
+            if (pctMatch) {
+                gradePercent = parseFloat(pctMatch[1].replace(',', '.'));
+            }
+        }
+    });
+
+    const wrongNums = [];
+    document.querySelectorAll('.que.incorrect, .que.partiallycorrect, .que.notanswered').forEach((qEl) => {
+        const qNo = qEl.querySelector('.qno')?.innerText?.trim();
+        if (qNo) wrongNums.push(qNo);
+    });
+
+    let retryUrl = '';
+    const cmidMatch = window.location.search.match(/cmid=(\d+)/);
+    if (cmidMatch) {
+        retryUrl = `${window.location.origin}/mod/quiz/view.php?id=${cmidMatch[1]}`;
+    } else {
+        const backLink = document.querySelector('a[href*="/mod/quiz/view.php?id="]');
+        if (backLink) retryUrl = backLink.href;
+    }
+
+    showInPageRetryQuizModal({ gradePercent, gradeText, wrongNums, retryUrl });
+}
+
 function toggleFloatingMenu() {
     let existingMenu = document.getElementById('lms-solver-floating-menu');
     if (existingMenu) {
@@ -4551,16 +5163,18 @@ function toggleFloatingMenu() {
     }
 
     ensureInjectedStyles();
-    chrome.storage.local.get(['scrapeResult', 'scrapeStructuredData', 'savedAnswers', 'lastReviewResult', 'lastInjectSummary'], (data) => {
+    chrome.storage.local.get(['scrapeResult', 'scrapeStructuredData', 'savedAnswers', 'lastReviewResult', 'lastInjectSummary', 'fullAutoConfig'], (data) => {
         const menu = document.createElement('div');
         menu.id = 'lms-solver-floating-menu';
         const isAttempt = window.location.href.includes('attempt.php');
         const isReview = window.location.href.includes('review.php');
+        const faCfg = data.fullAutoConfig || {};
+        const activeAutoCount = [faCfg.autoAI, faCfg.autoVerify, faCfg.autoFinish].filter(Boolean).length;
 
         let html = `
             <div class="lms-fmenu-heading">
                 <span>Koleksi Fitur</span>
-                <span class="lms-fmenu-badge">3 FITUR</span>
+                <span class="lms-fmenu-badge">4 FITUR</span>
             </div>
         `;
 
@@ -4602,6 +5216,10 @@ function toggleFloatingMenu() {
             <button class="lms-floating-menu-item" id="lms-fmenu-scrape-review">
                 <span class="lms-fmenu-icon pink">${LMS_ICONS.award(13)}</span>
                 <span>3. Scrape Hasil Jawaban</span>
+            </button>
+            <button class="lms-floating-menu-item" id="lms-fmenu-full-auto">
+                <span class="lms-fmenu-icon dark">${LMS_ICONS.settings(13)}</span>
+                <span>4. Pengaturan Full Auto${activeAutoCount > 0 ? ` (${activeAutoCount} Aktif)` : ''}</span>
             </button>
         `;
 
@@ -4659,6 +5277,14 @@ function toggleFloatingMenu() {
                 } else {
                     showInPageReviewModal(data.lastReviewResult || null);
                 }
+            };
+        }
+
+        const btnFullAuto = menu.querySelector('#lms-fmenu-full-auto');
+        if (btnFullAuto) {
+            btnFullAuto.onclick = () => {
+                menu.remove();
+                showInPageFullAutoModal();
             };
         }
     });
@@ -4759,6 +5385,35 @@ if (!window.__LMS_SOLVER_LISTENER_REGISTERED__) {
             showInPagePasteModal();
             sendResponse({ success: true });
             return true;
+        } else if (request.action === "OPEN_FULL_AUTO_MODAL") {
+            showInPageFullAutoModal();
+            sendResponse({ success: true });
+            return true;
+        } else if (request.action === "AUTO_AI_STATUS_UPDATE") {
+            showLmsHud("AUTO-AI AKTIF", request.statusText || "Memproses di tab AI...", request.percent || 50, "AUTO-AI");
+            sendResponse({ success: true });
+            return true;
+        } else if (request.action === "AUTO_AI_ANSWERS_READY") {
+            removeLmsHud(300);
+            const aiText = (request.answersText || "").trim();
+            if (aiText) {
+                showInPageToast(`Jawaban diterima dari ${request.platformName || 'AI'}! Membuka Verifikasi...`);
+                chrome.storage.local.set({ savedAnswers: aiText }, () => {
+                    showInPageVerificationModal(aiText);
+                });
+            }
+            sendResponse({ success: true });
+            return true;
+        } else if (request.action === "AUTO_AI_FAILED") {
+            removeLmsHud(1000);
+            showInPageToast(request.error || "Auto-AI gagal. Silakan salin manual.", "warning");
+            if (!request.blocked) {
+                chrome.storage.local.get(['scrapeResult', 'scrapeStructuredData'], (d) => {
+                    if (d.scrapeResult) showInPageScrapeResultModal(d.scrapeResult, d.scrapeStructuredData);
+                });
+            }
+            sendResponse({ success: true });
+            return true;
         }
         return true;
     });
@@ -4769,7 +5424,19 @@ if (!window.__LMS_SOLVER_LISTENER_REGISTERED__) {
 if (!window.__LMS_SOLVER_INIT_REGISTERED__) {
     window.__LMS_SOLVER_INIT_REGISTERED__ = true;
     const runAutoResumeCheck = () => {
-        chrome.storage.local.get(['isAutoScraping', 'isAutoFilling', 'savedAnswers', 'skipAlreadyAnswered', 'verificationDecisions', 'injectSessionStats'], (data) => {
+        chrome.storage.local.get(['isAutoScraping', 'isAutoFilling', 'savedAnswers', 'skipAlreadyAnswered', 'verificationDecisions', 'injectSessionStats', 'autoFinishPending', 'autoReviewCheckPending'], (data) => {
+            if (window.location.href.includes('summary.php') && data.autoFinishPending) {
+                registerTimer(() => {
+                    handleSummaryPageAutoSubmit();
+                }, 300);
+                return;
+            }
+            if (window.location.href.includes('review.php') && data.autoReviewCheckPending) {
+                registerTimer(() => {
+                    handleReviewPageAutoCheck();
+                }, 400);
+                return;
+            }
             if (window.location.href.includes('attempt.php') && data.injectSessionStats) {
                 const currentQuizUrlBase = window.location.href.split('?')[0] + (window.location.search.match(/attempt=\d+/) ? `?${window.location.search.match(/attempt=\d+/)[0]}` : '');
                 if (!data.injectSessionStats.quizUrlBase || data.injectSessionStats.quizUrlBase === currentQuizUrlBase) {
@@ -4781,7 +5448,7 @@ if (!window.__LMS_SOLVER_INIT_REGISTERED__) {
             if (data.isAutoScraping && window.location.href.includes('attempt.php')) {
                 registerTimer(() => {
                     performScrapeStep();
-                }, 900);
+                }, 80);
             } else if (data.isAutoFilling && data.savedAnswers && window.location.href.includes('attempt.php')) {
                 registerTimer(() => {
                     const skipFilled = data.skipAlreadyAnswered !== false;
@@ -4790,7 +5457,7 @@ if (!window.__LMS_SOLVER_INIT_REGISTERED__) {
                         data.verificationDecisions || null
                     );
                     executeVerifiedPlan(localPlan, { skipAlreadyAnswered: skipFilled });
-                }, 650);
+                }, 100);
             }
         });
     };
@@ -4930,7 +5597,7 @@ async function performScrapeStep() {
                 showLmsHud("AUTO-SCRAPER AKTIF", `Halaman tercatat (${currentData.length} soal)! Menuju halaman berikutnya...`, 70);
                 animateNextButtonClick(nextBtn, () => {
                     nextBtn.click();
-                });
+                }, 140);
             } else {
                 let normalQuestions = currentData.filter(q => !q.isMatch && !q.isShortAnswer);
                 let anyWithLetters = normalQuestions.some(q => q.hasOptionLetters);
@@ -4980,16 +5647,23 @@ async function performScrapeStep() {
                     scrapeStructuredData: structuredData
                 }, () => {
                     chrome.storage.local.remove(['scrapedQuestions', 'scrapedQuestionsData']);
-                    if (hasAnyImages) {
-                        showLmsHud("SCRAPE SELESAI!", `Berhasil! ${currentData.length} soal (${totalImages} gambar). Menampilkan hasil...`, 100, "SELESAI");
-                    } else {
-                        showLmsHud("SCRAPE SELESAI!", `Seluruh ${currentData.length} soal berhasil discrape! Menampilkan hasil...`, 100, "SELESAI");
-                    }
-                    removeLmsHud(2500);
-
-                    // TAMPILKAN POPUP HASIL SCRAPING LANGSUNG DI LAYAR WEB!
-                    showInPageScrapeResultModal(finalResult, structuredData);
                     updateFloatingPillStatus(true);
+
+                    // HOOK A: AUTO-AI — jika aktif & URL AI valid, langsung kirim ke tab AI
+                    chrome.storage.local.get(['fullAutoConfig'], (faData) => {
+                        const faCfg = faData.fullAutoConfig || {};
+                        if (faCfg.autoAI && detectAiPlatformClient(faCfg.aiUrl)) {
+                            triggerAutoAiSolve(finalResult, structuredData);
+                            return;
+                        }
+                        if (hasAnyImages) {
+                            showLmsHud("SCRAPE SELESAI!", `Berhasil! ${currentData.length} soal (${totalImages} gambar). Menampilkan hasil...`, 100, "SELESAI");
+                        } else {
+                            showLmsHud("SCRAPE SELESAI!", `Seluruh ${currentData.length} soal berhasil discrape! Menampilkan hasil...`, 100, "SELESAI");
+                        }
+                        removeLmsHud(2500);
+                        showInPageScrapeResultModal(finalResult, structuredData);
+                    });
                 });
             }
         });
@@ -5009,27 +5683,20 @@ async function scrapeCurrentPage() {
         let images = [];
 
         if (qTextElem) {
-            // Ambil semua gambar di area soal (qtext)
-            let imgElements = qTextElem.querySelectorAll('img');
-            for (let idx = 0; idx < imgElements.length; idx++) {
-                let imgData = await resolveAndFetchQuizImage(imgElements[idx], qNum, "Soal");
-                if (imgData) {
-                    images.push(imgData);
-                }
-            }
-
             let clone = qTextElem.cloneNode(true);
             clone.querySelectorAll('.accesshide, .sr-only').forEach(el => el.remove());
             qText = clone.innerText.trim();
         }
 
-        // Cek juga jika ada gambar di dalam opsi jawaban
-        let ansImgElements = q.querySelectorAll('.answer img');
-        for (let idx = 0; idx < ansImgElements.length; idx++) {
-            let imgData = await resolveAndFetchQuizImage(ansImgElements[idx], qNum, "Opsi");
-            if (imgData) {
-                images.push(imgData);
-            }
+        // Ekstrak seluruh gambar soal & opsi secara paralel agar jauh lebih cepat namun tetap akurat
+        const qImgs = qTextElem ? Array.from(qTextElem.querySelectorAll('img')).map(el => ({ el, prefix: "Soal" })) : [];
+        const ansImgs = Array.from(q.querySelectorAll('.answer img')).map(el => ({ el, prefix: "Opsi" }));
+        const allImgTasks = qImgs.concat(ansImgs);
+        if (allImgTasks.length > 0) {
+            const resolvedImgs = await Promise.all(
+                allImgTasks.map(item => resolveAndFetchQuizImage(item.el, qNum, item.prefix))
+            );
+            images = resolvedImgs.filter(Boolean);
         }
 
         // Deteksi Tipe Soal: Soal Beranak / Menjodohkan (Matching Question)
@@ -6233,7 +6900,7 @@ function executeVerifiedPlan(plan, options = {}) {
         }
 
         let currentAuditLog = Array.isArray(data.injectAuditLog) ? data.injectAuditLog : [];
-        let currentDelay = 220;
+        let currentDelay = 50;
         const totalOnPage = plan.length;
         const pageVerificationPromises = [];
         let pageSkippedCount = 0;
@@ -6592,7 +7259,7 @@ function executeVerifiedPlan(plan, options = {}) {
                 showLmsHud("INJECTOR AKTIF", `Soal No. ${qNum} -> "${chosen.text}" terisi!`, percent, "INJECTING");
             }, currentDelay);
 
-            currentDelay += 420;
+            currentDelay += 110;
         });
 
         // 7. Setelah semua soal pada halaman aktif dieksekusi & Post-Inject DOM Verification selesai
@@ -6622,15 +7289,38 @@ function executeVerifiedPlan(plan, options = {}) {
                     showLmsHud("INJECTOR AKTIF", "Halaman selesai diproses! Menuju halaman berikutnya...", 95, "NEXT PAGE");
                     animateNextButtonClick(nextBtn, () => {
                         nextBtn.click();
-                    });
+                    }, 200);
                 } else {
-                    // KASUS B: HALAMAN AKHIR (JANGAN KLIK FINISH ATTEMPT OTOMATIS -> BUKA TAHAP 2C)
+                    // KASUS B: HALAMAN AKHIR
+                    // Kosongkan savedAnswers agar tidak tersimpan otomatis di kolom input berikutnya (tetap ada di previousAnswers)
                     chrome.storage.local.set({ isAutoFilling: false });
-                    removeLmsHud(250);
-                    showInPageInjectStatsModal(summarySnapshot);
+                    chrome.storage.local.remove(['savedAnswers', 'verificationDecisions']);
+
+                    // HOOK C: FINISH AUTO — jika aktif, 0 soal di-skip/gagal, dan tidak ada .qnbutton halaman lain yang belum terjawab
+                    // Catatan: .thispage dikecualikan karena Moodle belum mengubah class .qnbutton halaman aktif menjadi answersaved sampai Finish attempt diklik
+                    chrome.storage.local.get(['fullAutoConfig'], (faData) => {
+                        const faCfg = faData.fullAutoConfig || {};
+                        const skippedCount = summarySnapshot?.counts?.skippedFailed ?? 0;
+                        const otherPagesUnanswered = document.querySelectorAll('#mod_quiz_navblock .qnbutton.notyetanswered:not(.thispage)').length;
+                        if (faCfg.autoFinish && finishBtn && skippedCount === 0 && summarySnapshot.totalFilled > 0 && otherPagesUnanswered === 0) {
+                            closeInPageModals();
+                            chrome.storage.local.set({ autoFinishPending: true }, () => {
+                                showLmsHud("AUTO-FINISH AKTIF", "Semua soal terisi! Mengklik Finish attempt...", 98, "FINISH");
+                                animateNextButtonClick(finishBtn, () => {
+                                    finishBtn.click();
+                                }, 250);
+                            });
+                            return;
+                        }
+                        if (faCfg.autoFinish && otherPagesUnanswered > 0) {
+                            showInPageToast(`Auto-Finish ditahan: masih ada ${otherPagesUnanswered} soal di halaman lain belum terjawab.`, "warning");
+                        }
+                        removeLmsHud(250);
+                        showInPageInjectStatsModal(summarySnapshot);
+                    });
                 }
             });
-        }, currentDelay + 280);
+        }, currentDelay + 130);
     });
 }
 
@@ -6645,7 +7335,7 @@ function autoFillAndNext() {
 }
 
 // Fungsi Khusus: Animasi Klik pada Tombol "Next page" di LMS (Dengan Timer Terdaftar)
-function animateNextButtonClick(nextBtn, onComplete) {
+function animateNextButtonClick(nextBtn, onComplete, totalDurationMs = 180) {
     if (!nextBtn) {
         if (onComplete) onComplete();
         return;
@@ -6653,8 +7343,11 @@ function animateNextButtonClick(nextBtn, onComplete) {
 
     window.__currentActiveNextBtn = nextBtn;
 
+    const pressDelay = Math.max(60, Math.round(totalDurationMs * 0.65));
+    const clickDelay = Math.max(40, totalDurationMs - pressDelay);
+
     // 1. Scroll tombol Next page ke tengah layar
-    nextBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    nextBtn.scrollIntoView({ behavior: 'auto', block: 'center' });
 
     // 2. Tambahkan class highlight bercahaya pada tombol
     nextBtn.classList.add('lms-solver-btn-next-active');
@@ -6672,7 +7365,7 @@ function animateNextButtonClick(nextBtn, onComplete) {
     // 4. Efek partikel dan ripple pada tombol Next
     triggerClickFx(nextBtn, '#FFDE59');
 
-    // 5. Animasi tactile press down sebelum click
+    // 5. Animasi tactile press down cepat sebelum click
     registerTimer(() => {
         nextBtn.classList.add('lms-solver-btn-pressed');
         triggerClickFx(nextBtn, '#FFDE59');
@@ -6680,8 +7373,8 @@ function animateNextButtonClick(nextBtn, onComplete) {
         registerTimer(() => {
             window.__currentActiveNextBtn = null;
             if (onComplete) onComplete();
-        }, 300);
-    }, 1000);
+        }, clickDelay);
+    }, pressDelay);
 }
 
 

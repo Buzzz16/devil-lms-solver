@@ -580,14 +580,15 @@
 
         .textarea-quick-bar {
             display: flex;
+            flex-wrap: wrap;
             gap: 6px;
-            margin-bottom: 8px;
+            margin-bottom: 10px;
         }
 
         .quick-chip {
-            padding: 3px 8px;
+            padding: 5px 8px;
             border: 1.5px solid #000;
-            border-radius: 6px;
+            border-radius: 7px;
             background: #fff;
             font-size: 9.5px;
             font-weight: 800;
@@ -596,8 +597,12 @@
             transition: all 0.1s ease;
             display: inline-flex;
             align-items: center;
+            justify-content: center;
             gap: 4px;
             color: #000;
+            flex: 1 1 calc(50% - 6px);
+            white-space: nowrap;
+            box-sizing: border-box;
         }
 
         .quick-chip:hover {
@@ -1135,7 +1140,7 @@
     <!-- Top Action Row -->
     <div class="top-action-bar">
         <div style="display: flex; gap: 6px; align-items: center;">
-            <button class="neo-icon-btn" id="btnSettings" title="Petunjuk & Informasi">
+            <button class="neo-icon-btn" id="btnSettings" title="Pengaturan Full Auto">
                 <svg class="neo-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             </button>
             <button class="neo-icon-btn btn-warning-badge" id="btnInjectStats" title="Statistik &amp; Ringkasan Hasil Inject" style="display: none; background: #FFDE59; color: #000; position: relative;">
@@ -1331,6 +1336,10 @@
                     <svg class="neo-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                     <span>Bersihkan</span>
                 </button>
+                <button type="button" class="quick-chip" id="btnUsePrevAnswers" style="display: none;">
+                    <svg class="neo-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                    <span>Gunakan yang Sebelumnya</span>
+                </button>
             </div>
 
             <div class="popup-cheatsheet-box" id="popupCheatsheetBox">
@@ -1420,7 +1429,7 @@
     </div>
 
     <div class="footer-credit">
-        LMS QUIZ Solver v2.8.8.8 | babas.corp
+        LMS QUIZ Solver v2.10.0 | babas.corp
     </div>
 
     <!-- ==========================================
@@ -1549,6 +1558,93 @@
                         <span>Reset Sesi</span>
                     </button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         MODAL PENGATURAN FULL AUTO (SYNCED DENGAN OVERLAY)
+         ========================================== -->
+    <div class="neo-modal-backdrop" id="modalFullAuto">
+        <div class="neo-modal-content">
+            <div class="modal-header" style="background: #111111; color: #FFDE59;">
+                <h4>Pengaturan Full Auto</h4>
+                <button class="modal-close-btn" id="btnCloseFullAutoModal" style="background:#FFDE59; color:#000;">
+                    <svg class="neo-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+            </div>
+            <div class="modal-body" style="max-height: 320px; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px;">
+                <!-- OPSI A: AUTO AI -->
+                <div style="background:#fff; border:2px solid #000; border-radius:8px; padding:9px; box-shadow:2px 2px 0px #000;">
+                    <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer;">
+                        <input type="checkbox" id="popFaChkAi" style="width:16px; height:16px; margin-top:2px; accent-color:#111; flex-shrink:0;">
+                        <div>
+                            <div style="font-size:11.5px; font-weight:800; color:#111;">A. Buka Tab AI Auto</div>
+                            <div style="font-size:10px; color:#555; margin-top:2px; line-height:1.35;">Otomatis buka tab AI, pilih model, kirim teks/PDF, scrape jawaban, tutup tab AI, lalu buka Verifikasi.</div>
+                        </div>
+                    </label>
+                    <div style="margin-top:8px; padding-top:8px; border-top:1.5px dashed #ccc; display:flex; flex-direction:column; gap:6px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <span style="font-size:9.5px; font-weight:800; text-transform:uppercase; color:#333;">Link Halaman AI</span>
+                            <span id="popFaPlatformBadge" style="font-size:9.5px; font-weight:800; font-family:'JetBrains Mono',monospace; padding:1px 6px; border:1.5px solid #000; border-radius:4px; background:#FAF7F2;">Belum Diisi</span>
+                        </div>
+                        <div style="display:flex; gap:5px;">
+                            <input type="url" id="popFaAiUrl" placeholder="https://gemini.google.com/app" spellcheck="false" autocomplete="off"
+                                style="flex:1; padding:6px 8px; font-family:'JetBrains Mono',monospace; font-size:10.5px; border:2px solid #000; border-radius:6px; background:#FAF7F2; outline:none;">
+                            <button type="button" id="popFaBtnSurvey" class="btn-mini btn-yellow" style="padding:5px 8px; white-space:nowrap; flex:0 0 auto;">
+                                <svg class="neo-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                                <span>Survey</span>
+                            </button>
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                            <div>
+                                <span style="font-size:9px; font-weight:800; text-transform:uppercase; color:#333; display:block; margin-bottom:2px;">Model AI</span>
+                                <select id="popFaModelSelect" style="width:100%; padding:5px 6px; font-family:'JetBrains Mono',monospace; font-size:10px; border:2px solid #000; border-radius:6px; background:#FAF7F2;">
+                                    <option value="">Default (Klik Survey)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <span style="font-size:9px; font-weight:800; text-transform:uppercase; color:#333; display:block; margin-bottom:2px;">Effort / Thinking</span>
+                                <select id="popFaEffortSelect" style="width:100%; padding:5px 6px; font-family:'JetBrains Mono',monospace; font-size:10px; border:2px solid #000; border-radius:6px; background:#FAF7F2;">
+                                    <option value="">Default</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div id="popFaSurveyStatus" style="font-size:9.5px; font-family:'JetBrains Mono',monospace; color:#444;">
+                            Klik "Survey" untuk deteksi model &amp; effort dari akunmu.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- OPSI B: AUTO VERIFIKASI -->
+                <div style="background:#fff; border:2px solid #000; border-radius:8px; padding:9px; box-shadow:2px 2px 0px #000;">
+                    <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer;">
+                        <input type="checkbox" id="popFaChkVerify" style="width:16px; height:16px; margin-top:2px; accent-color:#111; flex-shrink:0;">
+                        <div>
+                            <div style="font-size:11.5px; font-weight:800; color:#111;">B. Verifikasi Auto (100% Hijau)</div>
+                            <div style="font-size:10px; color:#555; margin-top:2px; line-height:1.35;">Jika semua soal valid (Hijau semua), otomatis klik Inject Jawaban. Jika ada Kuning/Merah, otomatis berhenti.</div>
+                        </div>
+                    </label>
+                </div>
+
+                <!-- OPSI C: AUTO FINISH -->
+                <div style="background:#fff; border:2px solid #000; border-radius:8px; padding:9px; box-shadow:2px 2px 0px #000;">
+                    <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer;">
+                        <input type="checkbox" id="popFaChkFinish" style="width:16px; height:16px; margin-top:2px; accent-color:#111; flex-shrink:0;">
+                        <div>
+                            <div style="font-size:11.5px; font-weight:800; color:#111;">C. Finish &amp; Submit Auto</div>
+                            <div style="font-size:10px; color:#555; margin-top:2px; line-height:1.35;">Jika semua soal terisi, otomatis Finish attempt, Submit all and finish, konfirmasi, dan tampilkan popup ulangi kuis bila nilai &lt; 100%.</div>
+                        </div>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer" style="gap:6px;">
+                <button class="btn-mini btn-white" id="btnOpenInfoFromSettings" title="Petunjuk Penggunaan">
+                    <span>Petunjuk</span>
+                </button>
+                <button class="btn-mini btn-green" style="flex:1;" id="btnSaveFullAutoModal">
+                    <span>Simpan &amp; Tutup</span>
+                </button>
             </div>
         </div>
     </div>
